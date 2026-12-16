@@ -1,6 +1,6 @@
 /* Parola: keeps the app available offline. */
-const CACHE = 'parola-v2';
-const FILES = ['./', 'index.html', 'style.css', 'epub.js', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
+const CACHE = 'parola-v3';
+const FILES = ['./', 'index.html', 'style.css', 'md5.js', 'epub.js', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
   'fonts/regular.ttf', 'fonts/bold.ttf', 'fonts/literata-r.ttf', 'fonts/literata-b.ttf', 'fonts/merriweather-r.ttf', 'fonts/merriweather-b.ttf',
   'fonts/sourceserif-r.ttf', 'fonts/sourceserif-b.ttf', 'fonts/lexend-r.ttf', 'fonts/lexend-b.ttf'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); });

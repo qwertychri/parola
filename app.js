@@ -18,8 +18,8 @@ let dbP = null;
 function db() {
   if (!dbP) dbP = new Promise((res, rej) => {
     let r;
-    try { r = indexedDB.open('parola', 1); } catch (e) { rej(e); return; }
-    r.onupgradeneeded = () => { const d = r.result; for (const s of ['books', 'data', 'blobs', 'covers']) if (!d.objectStoreNames.contains(s)) d.createObjectStore(s); };
+    try { r = indexedDB.open('parola', 2); } catch (e) { rej(e); return; }
+    r.onupgradeneeded = () => { const d = r.result; for (const s of ['books', 'data', 'blobs', 'covers', 'files']) if (!d.objectStoreNames.contains(s)) d.createObjectStore(s); };
     r.onsuccess = () => res(r.result);
     r.onerror = () => rej(r.error);
   });
@@ -216,6 +216,7 @@ async function coverURL(b) {
 }
 function renderLibrary() {
   renderShelves(); renderStats();
+  try { Sync.soon(2000); } catch (e) { }
   const q = fold($('q').value || ''), sort = $('sort').value;
   let list = BOOKS.filter(b => curShelf === 'all' || (b.shelves || []).includes(curShelf));
   if (q) list = list.filter(b => fold(b.title + ' ' + b.author).includes(q));
@@ -280,10 +281,33 @@ function bookInfo(b) {
   sheet('Informazioni', el('div', { class: 'list' }, rows.map(([k, v]) => el('div', { class: 'row' }, el('span', { class: 'dim', style: 'width:9em;flex:none', text: k }), el('span', { text: v })))));
 }
 async function deleteBook(b) {
-  try { await dbDel('books', b.id); await dbDel('data', b.id); await dbDel('covers', b.id); await dbDelPrefix('blobs', b.id + '|'); } catch (e) { }
+  try { await dbDel('books', b.id); await dbDel('data', b.id); await dbDel('covers', b.id); await dbDel('files', b.id); await dbDelPrefix('blobs', b.id + '|'); } catch (e) { }
   LS.del('p_' + b.id); LS.del('m_' + b.id); LS.del('back_' + b.id);
   BOOKS = BOOKS.filter(x => x.id !== b.id);
   renderLibrary();
+  Sync.soon(500);
+}
+/* Adds one EPUB to the library. The id is the start of the file's MD5, the same id the Android app uses, so the
+   same book is recognised on every device. Returns { meta, dup }. */
+async function addBookBuffer(buf, opts) {
+  opts = opts || {};
+  const id = opts.id || md5hex(buf).slice(0, 16);
+  const have = BOOKS.find(b => b.id === id);
+  if (have) return { meta: have, dup: true };
+  const { book, blobs, cover } = await Epub.parse(buf);
+  if (!opts.id) {
+    const dup = BOOKS.find(b => b.title === book.title && b.author === book.author && b.words === book.words.length);
+    if (dup) return { meta: dup, dup: true };
+  }
+  const meta = Object.assign({ id, title: book.title, author: book.author, language: book.language, words: book.words.length, chapters: book.chapters.length, added: Date.now(), lastRead: 0, shelves: curShelf !== 'all' ? [curShelf] : [], finished: false }, opts.meta || {});
+  meta.id = id; meta.words = book.words.length; meta.chapters = book.chapters.length; meta.language = book.language;
+  await dbPut('files', id, new Blob([buf], { type: 'application/epub+zip' }));
+  await dbPut('data', id, { words: book.words, flags: book.flags, chapters: book.chapters, images: book.images });
+  for (const p in blobs) await dbPut('blobs', id + '|' + p, blobs[p]);
+  if (cover) await dbPut('covers', id, cover);
+  await dbPut('books', id, meta);
+  BOOKS.push(meta);
+  return { meta, dup: false };
 }
 async function importFiles(files) {
   files = Array.from(files || []).filter(f => /\.epub$/i.test(f.name) || f.type === 'application/epub+zip');
@@ -293,16 +317,10 @@ async function importFiles(files) {
     const f = files[i];
     toast(`Importo ${files.length > 1 ? (i + 1) + '/' + files.length + ': ' : ''}${f.name}…`, 60000);
     try {
-      const { book, blobs, cover } = await Epub.parse(await f.arrayBuffer());
-      const dup = BOOKS.find(b => b.title === book.title && b.author === book.author && b.words === book.words.length);
-      if (dup) { toast('«' + book.title + '» è già nella libreria'); last = dup; continue; }
-      const id = 'b' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-      const meta = { id, title: book.title, author: book.author, language: book.language, words: book.words.length, chapters: book.chapters.length, added: Date.now(), lastRead: 0, shelves: curShelf !== 'all' ? [curShelf] : [], finished: false };
-      await dbPut('data', id, { words: book.words, flags: book.flags, chapters: book.chapters, images: book.images });
-      for (const p in blobs) await dbPut('blobs', id + '|' + p, blobs[p]);
-      if (cover) await dbPut('covers', id, cover);
-      await dbPut('books', id, meta);
-      BOOKS.push(meta); ok++; last = meta;
+      const r = await addBookBuffer(await f.arrayBuffer());
+      last = r.meta;
+      if (r.dup) { toast('«' + r.meta.title + '» è già nella libreria'); continue; }
+      ok++;
     } catch (e) {
       console.error(e);
       toast('Non riesco ad aprire ' + f.name + ': ' + (e && e.message || e), 6000);
@@ -312,6 +330,7 @@ async function importFiles(files) {
   renderLibrary();
   if (ok) toast(ok === 1 ? 'Libro aggiunto' : ok + ' libri aggiunti');
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { }
+  if (ok) Sync.soon(500);
   if (ok === 1 && files.length === 1 && last) openBook(last);
 }
 
@@ -323,6 +342,7 @@ async function openBook(meta) {
   let data;
   try { data = await dbGet('data', meta.id); } catch (e) { }
   if (!data) { toast('Non trovo i dati di questo libro. Prova a importarlo di nuovo.', 4000); return; }
+  await Sync.pullBook(meta.id, 2500);
   for (const u of R.urls.values()) if (u) URL.revokeObjectURL(u);
   R.urls.clear();
   R.book = { title: meta.title, language: meta.language, words: data.words, flags: data.flags instanceof Uint8Array ? data.flags : new Uint8Array(data.flags), chapters: data.chapters, images: data.images || [] };
@@ -344,6 +364,7 @@ async function openBook(meta) {
 function closeBook() {
   pause(); savePos(true);
   R.book = null;
+  Sync.soon(300);
   $('reader').hidden = true; $('lib').hidden = false;
   renderLibrary();
 }
@@ -531,6 +552,7 @@ function pause() {
   R.wordsRead = 0;
   savePos(true);
   showWord();
+  Sync.soon(3000);
 }
 const togglePlay = () => R.playing ? pause() : play();
 
@@ -1128,8 +1150,276 @@ $('eSmaller').onclick = () => resizeSel(L.sel, -1);
 $('eReset').onclick = () => { P.lay = null; P.size = DEF.size; P.ctxSize = DEF.ctxSize; save(); applyTheme(); applyLayout(); updateModeUI(); P.lay = captureLayout(); applyLayout(); };
 if (matchMedia('(hover: hover) and (pointer: fine)').matches) $('editTip').textContent = 'Trascina per spostare · angoli o rotellina per ingrandire · frecce per spostare · Tab cambia';
 window.addEventListener('resize', () => { if (L.editing) setTimeout(drawFrames, 120); });
+/* ---------- account and sync (Supabase) ----------
+   One row per key in table kv: shelves, book:<id>, pos:<id>, marks:<id>; EPUB files in bucket books/<user>/<id>.epub.
+   lastL/lastR hold, per key, the local and the server value as they were after the last sync, so each side's own
+   changes are recognised even when the two apps describe the same thing a little differently (word counts). */
+const SUPA = Object.assign({ url: 'https://YOUR-PROJECT.supabase.co', key: 'YOUR-PUBLISHABLE-KEY' }, LS.get('supa', {}));
+const Sync = (() => {
+  let auth = LS.get('auth', null);
+  let lastL = LS.get('sync_l', {}), lastR = LS.get('sync_r', {}), up = LS.get('sync_up', {});
+  let chain = Promise.resolve(), timer = 0, status = '', lastOk = LS.get('sync_ok', 0), localOnly = 0;
+  const watchers = new Set();
+  const configured = () => !/YOUR-/.test(SUPA.url + SUPA.key);
+  const on = () => configured() && !!auth;
+  const setStatus = t => { status = t; for (const f of watchers) f(); };
+  const canon = v => v === undefined ? undefined : JSON.stringify(sortKeys(v));
+  function sortKeys(v) {
+    if (Array.isArray(v)) return v.map(sortKeys);
+    if (v && typeof v === 'object') { const o = {}; for (const k of Object.keys(v).sort()) o[k] = sortKeys(v[k]); return o; }
+    return v;
+  }
+  const ERR = [[/invalid login/i, 'Email o password sbagliate.'], [/already registered|already exists/i, 'Esiste già un account con questa email: tocca «Accedi».'],
+    [/at least 6/i, 'La password deve avere almeno 6 caratteri.'], [/not confirmed/i, 'Devi prima confermare l\'email: apri il link che ti è arrivato.'],
+    [/valid email|invalid format|unable to validate email/i, 'L\'indirizzo email non sembra valido.'], [/rate limit|too many/i, 'Troppi tentativi: riprova tra qualche minuto.'],
+    [/failed to fetch|network|load failed/i, 'Nessuna connessione a Internet.']];
+  const italian = m => { for (const [re, t] of ERR) if (re.test(m)) return t; return m; };
+
+  async function call(path, o) {
+    o = o || {};
+    const h = Object.assign({ apikey: SUPA.key }, o.headers || {});
+    if (o.auth !== false) { await fresh(); h.Authorization = 'Bearer ' + auth.access; }
+    let body = o.body;
+    if (o.json !== undefined) { h['Content-Type'] = 'application/json'; body = JSON.stringify(o.json); }
+    const r = await fetch(SUPA.url + path, { method: o.method || 'GET', headers: h, body });
+    if (!r.ok) {
+      let m = '';
+      try { const j = await r.json(); m = j.msg || j.message || j.error_description || j.error || ''; } catch (e) { }
+      const err = new Error(m || ('Errore del server ' + r.status)); err.status = r.status; throw err;
+    }
+    return r;
+  }
+  function keep(j, email) {
+    auth = { access: j.access_token, refresh: j.refresh_token, exp: Date.now() + (j.expires_in || 3600) * 1000,
+      uid: (j.user && j.user.id) || (auth && auth.uid), email: (j.user && j.user.email) || email || (auth && auth.email) };
+    LS.set('auth', auth);
+  }
+  async function fresh() {
+    if (!auth) throw new Error('Non hai fatto l\'accesso.');
+    if (Date.now() < auth.exp - 60000) return;
+    const r = await fetch(SUPA.url + '/auth/v1/token?grant_type=refresh_token', { method: 'POST', headers: { apikey: SUPA.key, 'Content-Type': 'application/json' }, body: JSON.stringify({ refresh_token: auth.refresh }) });
+    if (!r.ok) {
+      if (r.status === 400 || r.status === 401 || r.status === 403) { auth = null; LS.del('auth'); setStatus('Accesso scaduto: entra di nuovo.'); throw new Error('Accesso scaduto: entra di nuovo.'); }
+      throw new Error('Errore del server ' + r.status);
+    }
+    keep(await r.json());
+  }
+  async function signIn(email, password, create) {
+    let j;
+    try {
+      const r = await call(create ? '/auth/v1/signup' : '/auth/v1/token?grant_type=password', { method: 'POST', auth: false, json: { email, password } });
+      j = await r.json();
+    } catch (e) { throw new Error(italian(e.message || String(e))); }
+    if (!j.access_token) throw new Error('Ti è arrivata un\'email: apri il link per confermare l\'account, poi torna qui e tocca «Accedi».');
+    keep(j, email);
+    if (auth.uid !== LS.get('sync_uid', null)) { lastL = {}; lastR = {}; up = {}; persist(); LS.set('sync_uid', auth.uid); }
+    return run();
+  }
+  function signOut() { auth = null; LS.del('auth'); clearTimeout(timer); setStatus(''); }
+  function persist() { LS.set('sync_l', lastL); LS.set('sync_r', lastR); LS.set('sync_up', up); }
+
+  /* ---- local state as sync values ---- */
+  const fileIds = async () => new Set(await idb('files', 'readonly', st => st.getAllKeys()));
+  async function collect() {
+    const out = { shelves: shelves.map(s => ({ id: s.id, name: s.name })) };
+    const files = await fileIds();
+    localOnly = 0;
+    for (const b of BOOKS) {
+      if (!files.has(b.id)) { localOnly++; continue; }
+      out['book:' + b.id] = { title: b.title, author: b.author || '', finished: !!b.finished, shelves: (b.shelves || []).slice().sort() };
+      out['pos:' + b.id] = { pos: LS.get('p_' + b.id, 0), total: b.words };
+      out['marks:' + b.id] = LS.get('m_' + b.id, []).map(m => ({ pos: m.pos, total: b.words, note: m.note || '', t: m.t || 0 }));
+    }
+    for (const k in lastR) if (k.startsWith('book:') && !(k in out) && !BOOKS.some(b => 'book:' + b.id === k)) out[k] = { deleted: true };
+    return out;
+  }
+  const frac = v => v && v.total > 0 ? v.pos / v.total : 0;
+  const scale = (v, total) => v.total && v.total !== total ? Math.round(v.pos / v.total * total) : v.pos;
+  /* first sync of a key on this device, when both sides already have it */
+  function merge(k, L, Rv) {
+    if (k === 'shelves') { const o = Rv.slice(); for (const s of L) if (!o.some(x => x.id === s.id)) o.push(s); return o; }
+    if (k.startsWith('book:')) {
+      if (Rv.deleted) return L;
+      if (L.deleted) return Rv;
+      return { title: Rv.title || L.title, author: Rv.author || L.author, finished: !!(L.finished || Rv.finished), shelves: [...new Set([...(L.shelves || []), ...(Rv.shelves || [])])].sort() };
+    }
+    if (k.startsWith('pos:')) return frac(Rv) >= frac(L) ? Rv : L;
+    if (k.startsWith('marks:')) {
+      const o = L.slice();
+      for (const m of Rv) if (!o.some(x => Math.abs(frac(x) - frac(m)) < 0.0005)) o.push(m);
+      return o.sort((a, b) => frac(a) - frac(b));
+    }
+    return Rv;
+  }
+  /* applies a server value to this device; false = not now (retry at the next sync) */
+  async function apply(k, v) {
+    if (k === 'shelves') { shelves = v.map(s => ({ id: s.id, name: s.name })); LS.set('shelves', shelves); return true; }
+    const i = k.indexOf(':'), kind = k.slice(0, i), id = k.slice(i + 1);
+    const b = BOOKS.find(x => x.id === id);
+    if (kind === 'book') {
+      if (v.deleted) { if (b) { if (R.meta && R.meta.id === id) closeBook(); await deleteBook(b); } return true; }
+      if (b) {
+        b.title = v.title || b.title; b.author = v.author || ''; b.finished = !!v.finished; b.shelves = (v.shelves || []).slice();
+        await dbPut('books', b.id, b); return true;
+      }
+      setStatus('Scarico «' + (v.title || 'libro') + '»…');
+      let buf;
+      try { buf = await (await call('/storage/v1/object/authenticated/books/' + auth.uid + '/' + id + '.epub')).arrayBuffer(); }
+      catch (e) { if (e.status === 400 || e.status === 404) return false; throw e; }
+      try { await addBookBuffer(buf, { id, meta: { title: v.title, author: v.author || '', finished: !!v.finished, shelves: (v.shelves || []).slice(), lastRead: 0 } }); }
+      catch (e) { console.error(e); return false; }
+      up[id] = true;
+      return true;
+    }
+    if (!b) return false;
+    if (kind === 'pos') {
+      if (R.meta && R.meta.id === id && R.playing) return false;
+      const p = clamp(scale(v, b.words), 0, Math.max(0, b.words - 1));
+      LS.set('p_' + id, p);
+      if (R.meta && R.meta.id === id && R.book && Math.abs(R.pos - p) > 3) { R.pos = p; showWord(); toast('Posizione aggiornata da un altro dispositivo'); }
+      return true;
+    }
+    if (kind === 'marks') {
+      LS.set('m_' + id, v.map(m => ({ pos: clamp(scale(m, b.words), 0, Math.max(0, b.words - 1)), note: m.note || '', t: m.t || 0 })));
+      return true;
+    }
+    return true;
+  }
+  const order = k => k === 'shelves' ? 0 : k.startsWith('book:') ? 1 : 2;
+
+  async function once(onlyKeys) {
+    if (!on()) return;
+    if (!navigator.onLine) { setStatus('Offline: sincronizzo quando torna Internet.'); return; }
+    setStatus('Sincronizzo…');
+    let q = '/rest/v1/kv?select=key,value,updated_at';
+    if (onlyKeys) q += '&key=in.(' + onlyKeys.map(k => '"' + k + '"').join(',') + ')';
+    const rows = await (await call(q)).json();
+    const remote = {};
+    for (const r of rows) remote[r.key] = r.value;
+    let local = await collect();
+    const keys = [...new Set([...Object.keys(local), ...Object.keys(remote)])]
+      .filter(k => !onlyKeys || onlyKeys.includes(k)).sort((a, b) => order(a) - order(b));
+    const push = [], settled = [];
+    let changed = false;
+    // upload the files of books that are not on the server yet, before telling other devices about them
+    const files = await fileIds();
+    for (const b of BOOKS) {
+      if (up[b.id] || !files.has(b.id) || (onlyKeys && !onlyKeys.includes('book:' + b.id))) continue;
+      const rv = remote['book:' + b.id];
+      if (!(rv && !rv.deleted)) {
+        setStatus('Carico «' + b.title + '»…');
+        const blob = await dbGet('files', b.id);
+        await call('/storage/v1/object/books/' + auth.uid + '/' + b.id + '.epub', { method: 'POST', body: blob, headers: { 'Content-Type': 'application/epub+zip', 'x-upsert': 'true' } });
+      }
+      up[b.id] = true;
+    }
+    let fresh2 = false;
+    for (const k of keys) {
+      // books just downloaded now have positions and bookmarks of their own: look at them again
+      if (!fresh2 && order(k) === 2) { fresh2 = true; if (changed) local = await collect(); }
+      const L = local[k], Rv = remote[k], Ls = canon(L), Rs = canon(Rv);
+      if (L === undefined) {
+        // a book this device doesn't have yet; positions and bookmarks of books it doesn't have are left alone
+        if (Rv !== undefined && k.startsWith('book:') && !Rv.deleted) { if (await apply(k, Rv)) { lastR[k] = Rs; settled.push(k); changed = true; } }
+        else if (Rv !== undefined && k.startsWith('book:')) { lastR[k] = Rs; settled.push(k); }
+        continue;
+      }
+      if (Ls === Rs) { lastR[k] = Rs; settled.push(k); continue; }
+      if (Rv === undefined) { push.push([k, L]); continue; }
+      if (lastL[k] === undefined && lastR[k] === undefined) {
+        const M = merge(k, L, Rv), Ms = canon(M);
+        if (Ms !== Ls) { if (!(await apply(k, M))) continue; changed = true; }
+        if (Ms !== Rs) push.push([k, M]); else { lastR[k] = Rs; settled.push(k); }
+        continue;
+      }
+      if (Ls !== lastL[k]) push.push([k, L]);               // changed here: this device wins
+      else if (Rs !== lastR[k]) {                          // changed elsewhere
+        if (await apply(k, Rv)) { lastR[k] = Rs; settled.push(k); changed = true; }
+      } else push.push([k, L]);
+    }
+    if (push.length) {
+      const now = Date.now();
+      await call('/rest/v1/kv?on_conflict=user_id,key', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+        json: push.map(([k, v]) => ({ user_id: auth.uid, key: k, value: v, updated_at: now })) });
+      for (const [k, v] of push) {
+        lastR[k] = canon(v); settled.push(k);
+        if (k.startsWith('book:') && v.deleted) {
+          delete up[k.slice(5)];
+          call('/storage/v1/object/books/' + auth.uid + '/' + k.slice(5) + '.epub', { method: 'DELETE' }).catch(() => { });
+        }
+      }
+    }
+    const after = await collect();
+    for (const k of settled) lastL[k] = canon(after[k]);
+    persist();
+    lastOk = Date.now(); LS.set('sync_ok', lastOk);
+    setStatus('');
+    if (changed && !R.book) renderLibrary();
+    else if (changed) { /* library is redrawn when the reader closes */ }
+  }
+  function run(onlyKeys) {
+    const p = chain.then(() => once(onlyKeys)).catch(e => { setStatus(italian(e && e.message || String(e))); throw e; });
+    chain = p.catch(() => { });
+    return p;
+  }
+  let due = 0;
+  function soon(ms) {
+    if (!on()) return;
+    const at = Date.now() + (ms || 1500);
+    if (timer && due <= at) return;   // an earlier sync is already planned
+    clearTimeout(timer); due = at;
+    timer = setTimeout(() => { timer = 0; run().catch(() => { }); }, at - Date.now());
+  }
+  setInterval(() => { if (on() && !document.hidden) run().catch(() => { }); }, 45000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) soon(300); });
+  window.addEventListener('online', () => soon(300));
+  /* position and bookmarks of one book, waited for at most ms when a book is opened */
+  function pullBook(id, ms) {
+    if (!on()) return Promise.resolve();
+    return Promise.race([run(['pos:' + id, 'marks:' + id]).catch(() => { }), new Promise(r => setTimeout(r, ms || 2500))]);
+  }
+  return { on, configured, signIn, signOut, run, soon, pullBook, watch: f => { watchers.add(f); return () => watchers.delete(f); },
+    info: () => ({ email: auth && auth.email, status, lastOk, localOnly }) };
+})();
+
+function accountSheet() {
+  const body = el('div');
+  let unwatch = null;
+  const draw = () => {
+    body.innerHTML = '';
+    if (!Sync.configured()) { body.append(el('p', { text: 'La sincronizzazione non è ancora configurata in questa versione.' })); return; }
+    const i = Sync.info();
+    if (!Sync.on()) {
+      body.append(el('p', { text: 'Entra con lo stesso account su telefono, iPad e computer: libri, posizione di lettura, segnalibri e librerie restano uguali ovunque.' }));
+      const em = el('input', { type: 'email', placeholder: 'Email', autocomplete: 'email', autocapitalize: 'off', style: 'width:100%;margin-bottom:8px' });
+      const pw = el('input', { type: 'password', placeholder: 'Password (almeno 6 caratteri)', autocomplete: 'current-password', style: 'width:100%' });
+      const msg = el('p', { class: 'note', text: i.status || '' });
+      const go = create => async () => {
+        if (!em.value.trim() || !pw.value) { msg.textContent = 'Scrivi email e password.'; return; }
+        msg.textContent = create ? 'Creo l\'account…' : 'Accedo…';
+        try { await Sync.signIn(em.value.trim(), pw.value, create); draw(); renderLibrary(); toast('Sincronizzato'); }
+        catch (e) { msg.textContent = e.message || String(e); if (Sync.on()) draw(); }
+      };
+      body.append(em, pw, el('div', { class: 'row', style: 'gap:8px;margin-top:10px' },
+        el('button', { text: 'Crea account', onclick: go(true) }), el('button', { class: 'pri', text: 'Accedi', onclick: go(false) })), msg);
+      setTimeout(() => em.focus(), 50);
+      return;
+    }
+    const when = i.lastOk ? new Date(i.lastOk).toLocaleString('it-IT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'mai';
+    body.append(el('p', null, 'Account: ', el('b', { text: i.email || '' })),
+      el('p', { class: 'dim', text: i.status || ('Ultima sincronizzazione: ' + when) }));
+    if (i.localOnly) body.append(el('p', { class: 'note', text: i.localOnly === 1 ? '1 libro importato prima dell\'account resta solo su questo dispositivo: eliminalo e importalo di nuovo per averlo ovunque.' : i.localOnly + ' libri importati prima dell\'account restano solo su questo dispositivo: eliminali e importali di nuovo per averli ovunque.' }));
+    body.append(el('div', { class: 'row', style: 'gap:8px;margin-top:10px' },
+      el('button', { class: 'pri', text: 'Sincronizza ora', onclick: () => Sync.run().then(() => { renderLibrary(); }).catch(() => { }) }),
+      el('button', { text: 'Esci', onclick: () => confirmSheet('Uscire dall\'account?', 'I libri restano su questo dispositivo, ma non si sincronizzano più finché non rientri.', 'Esci', () => { Sync.signOut(); draw(); }) })));
+  };
+  unwatch = Sync.watch(draw);
+  draw();
+  sheet('Account e sincronizzazione', body, [{ t: 'Chiudi' }], { onClose: () => unwatch && unwatch() });
+}
 
 /* wiring */
+$('bSync').onclick = accountSheet;
 $('bImport').onclick = () => $('file').click();
 $('file').onchange = e => { importFiles(e.target.files); e.target.value = ''; };
 $('bColors').onclick = colorsSheet;
@@ -1225,10 +1515,10 @@ window.addEventListener('resize', () => { clearTimeout(rsT); rsT = setTimeout(()
 applyTheme();
 applyLayout();
 updateModeUI();
-loadLibrary();
+loadLibrary().then(() => Sync.soon(200));
 if (document.fonts) document.fonts.load('40px Atkinson').then(() => { if (R.book) drawWord(); }).catch(() => { });
 try {
   if ('serviceWorker' in navigator && location.protocol === 'https:' && window.top === window) navigator.serviceWorker.register('sw.js').catch(() => { });
 } catch (e) { }
-window.Parola = { R, P, openBook, importFiles, books: () => BOOKS, play, pause, jump, goTo };
+window.Parola = { R, P, openBook, closeBook, importFiles, deleteBook, books: () => BOOKS, play, pause, jump, goTo, Sync, LS, renderLibrary };
 }
