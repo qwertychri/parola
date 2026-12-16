@@ -1,0 +1,1038 @@
+/* Parola web – lettore EPUB parola per parola. */
+'use strict';
+{
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const nf = n => Math.round(n).toLocaleString('it-IT');
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const VERSION = '1.0';
+
+/* ---------- storage ---------- */
+const mem = {};
+const LS = {
+  get(k, d) { try { const v = localStorage.getItem('parola.' + k); return v == null ? (k in mem ? mem[k] : d) : JSON.parse(v); } catch (e) { return k in mem ? mem[k] : d; } },
+  set(k, v) { mem[k] = v; try { localStorage.setItem('parola.' + k, JSON.stringify(v)); } catch (e) { } },
+  del(k) { delete mem[k]; try { localStorage.removeItem('parola.' + k); } catch (e) { } }
+};
+let dbP = null;
+function db() {
+  if (!dbP) dbP = new Promise((res, rej) => {
+    let r;
+    try { r = indexedDB.open('parola', 1); } catch (e) { rej(e); return; }
+    r.onupgradeneeded = () => { const d = r.result; for (const s of ['books', 'data', 'blobs', 'covers']) if (!d.objectStoreNames.contains(s)) d.createObjectStore(s); };
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+  return dbP;
+}
+async function idb(store, mode, fn) {
+  const d = await db();
+  return new Promise((res, rej) => {
+    const tx = d.transaction(store, mode), st = tx.objectStore(store);
+    const r = fn(st);
+    tx.oncomplete = () => res(r && 'result' in r ? r.result : undefined);
+    tx.onerror = () => rej(tx.error);
+    tx.onabort = () => rej(tx.error || new Error('Spazio esaurito?'));
+  });
+}
+const dbGet = (s, k) => idb(s, 'readonly', st => st.get(k));
+const dbPut = (s, k, v) => idb(s, 'readwrite', st => st.put(v, k));
+const dbDel = (s, k) => idb(s, 'readwrite', st => st.delete(k));
+const dbAll = s => idb(s, 'readonly', st => st.getAll());
+const dbDelPrefix = (s, p) => idb(s, 'readwrite', st => st.delete(IDBKeyRange.bound(p, p + '￿')));
+
+/* ---------- prefs ---------- */
+const DEF = { wpm: 300, size: 56, wordFont: 0, ctxFont: 1, ctxSize: 20, ctxLh: 1.5, ctxMar: 24, ctxJust: false, bg: 0, accent: 0, pause: 3, smart: true, ramp: true, pivot: true,
+  imgSec: 6, imgPause: false, hideBtn: false, resumeBack: 5, textMode: false, tts: false, ttsLang: 'auto', voice_it: '', voice_en: '', sizeChosen: false, mailTo: '' };
+const P = Object.assign({}, DEF, LS.get('prefs', {}));
+const save = () => LS.set('prefs', P);
+
+const BG_NAMES = ['Grafite', 'Nero', 'Blu notte', 'Viola notte', 'Verde notte', 'Cioccolato', 'Bianco', 'Seppia', 'Grigio chiaro', 'Azzurro chiaro'];
+const BG = ['#141414', '#000000', '#0e1a2b', '#1b1028', '#0f1f17', '#21170f', '#fafaf7', '#f3ead7', '#e4e4e4', '#e6f0fa'];
+const AC_NAMES = ['Corallo', 'Arancione', 'Rosso', 'Viola', 'Blu', 'Azzurro', 'Turchese', 'Verde', 'Giallo', 'Rosa'];
+const AC = ['#ff5a4f', '#ff8a1f', '#e53935', '#9c5cff', '#3d7bff', '#29b6f6', '#14c9a8', '#43a047', '#ffc21a', '#ff4fa3'];
+const FACES = [['Atkinson Hyperlegible', 'Atkinson, system-ui, sans-serif'], ['Literata', 'Literata, Georgia, serif'], ['Merriweather', 'Merriweather, Georgia, serif'],
+  ['Source Serif', 'SourceSerif, Georgia, serif'], ['Lexend', 'Lexend, system-ui, sans-serif'], ['Sans di sistema', 'system-ui, -apple-system, sans-serif'], ['Serif di sistema', 'ui-serif, "New York", Georgia, serif']];
+const PAUSE_NAMES = ['nessuna', 'minime', 'molto brevi', 'brevi', 'medie', 'normali', 'normali+', 'lunghe', 'lunghe+', 'molto lunghe', 'massime'];
+
+const rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+const lum = h => { const [r, g, b] = rgb(h); return (0.299 * r + 0.587 * g + 0.114 * b) / 255; };
+const blend = (a, b, t) => { const x = rgb(a), y = rgb(b); return '#' + x.map((v, i) => Math.round(v * (1 - t) + y[i] * t).toString(16).padStart(2, '0')).join(''); };
+let C = {};
+const R = { book: null, meta: null, pos: 0, playing: false, timer: 0, ramp: 0, imgK: -1, closedK: -1, imgLeft: 0, back: null, ctxA: -1, ctxB: -1, lastSave: 0, playStart: 0, wordsRead: 0, urls: new Map() };
+function applyTheme() {
+  const bg = BG[P.bg] || BG[0], light = lum(bg) > 0.5, ink = light ? '#151515' : '#ededed';
+  C = { bg, ink, dim: blend(bg, ink, 0.55), acc: AC[P.accent] || AC[0], panel: blend(bg, ink, light ? 0.05 : 0.07), btn: blend(bg, ink, light ? 0.10 : 0.13), light };
+  C.onacc = lum(C.acc) > 0.62 ? '#151515' : '#ffffff';
+  const r = document.documentElement.style;
+  for (const k of ['bg', 'ink', 'dim', 'acc', 'panel', 'btn', 'onacc']) r.setProperty('--' + k, C[k]);
+  document.documentElement.style.colorScheme = light ? 'light' : 'dark';
+  document.querySelector('meta[name=theme-color]').content = bg;
+  r.setProperty('--cfont', FACES[P.ctxFont][1]);
+  r.setProperty('--csz', P.ctxSize + 'px');
+  r.setProperty('--clh', P.ctxLh);
+  r.setProperty('--mar', P.ctxMar + 'px');
+  r.setProperty('--cal', P.ctxJust ? 'justify' : 'left');
+  if (R.book) drawWord();
+}
+
+/* ---------- ui helpers ---------- */
+let toastT = 0;
+function toast(msg, ms) {
+  const t = $('toast'); t.textContent = msg; t.hidden = false;
+  clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, ms || 2600);
+}
+function el(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  if (attrs) for (const k in attrs) {
+    if (k === 'class') e.className = attrs[k];
+    else if (k === 'text') e.textContent = attrs[k];
+    else if (k === 'html') e.innerHTML = attrs[k];
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), attrs[k]);
+    else if (attrs[k] !== false && attrs[k] != null) e.setAttribute(k, attrs[k] === true ? '' : attrs[k]);
+  }
+  for (const k of kids.flat()) if (k != null) e.append(k.nodeType ? k : document.createTextNode(k));
+  return e;
+}
+const sheets = [];
+function sheet(title, body, buttons, opts) {
+  opts = opts || {};
+  const ov = el('div', { class: 'ov' + (opts.clear ? ' clear' : '') });
+  const sh = el('div', { class: 'sheet', role: 'dialog', 'aria-label': title });
+  if (title) sh.append(el('h2', { text: title }));
+  const b = el('div', { class: 'body' }); b.append(body); sh.append(b);
+  let closed = false;
+  const close = () => { if (closed) return; closed = true; ov.remove(); const i = sheets.indexOf(close); if (i >= 0) sheets.splice(i, 1); if (opts.onClose) opts.onClose(); };
+  const foot = el('div', { class: 'foot' });
+  for (const bt of (buttons || [{ t: 'Chiudi' }])) foot.append(el('button', { class: bt.pri ? 'pri' : '', text: bt.t, onclick: () => { if (!bt.fn || bt.fn() !== false) close(); } }));
+  sh.append(foot);
+  ov.append(sh);
+  ov.addEventListener('pointerdown', e => { ov._down = e.target === ov; });
+  ov.addEventListener('click', e => { if (e.target === ov && ov._down) close(); ov._down = false; });
+  $('sheets').append(ov);
+  sheets.push(close);
+  return { close, body: b, sheet: sh };
+}
+function confirmSheet(title, msg, okText, fn) {
+  sheet(title, el('p', { text: msg }), [{ t: 'Annulla' }, { t: okText, pri: true, fn }]);
+}
+function askText(title, value, placeholder, fn, multiline) {
+  const inp = multiline ? el('textarea', { placeholder }) : el('input', { type: 'text', placeholder });
+  inp.value = value || '';
+  inp.style.width = '100%';
+  const s = sheet(title, inp, [{ t: 'Annulla' }, { t: 'Salva', pri: true, fn: () => fn(inp.value.trim()) }]);
+  if (!multiline) inp.addEventListener('keydown', e => { if (e.key === 'Enter') { fn(inp.value.trim()); s.close(); } });
+  setTimeout(() => inp.focus(), 50);
+}
+function slider(label, min, max, step, val, fmt, onInput) {
+  const sp = el('span', { text: fmt(val) });
+  const r = el('input', { type: 'range', min, max, step, value: val, 'aria-label': label });
+  r.addEventListener('input', () => { const v = +r.value; sp.textContent = fmt(v); onInput(v); });
+  return el('div', { class: 'field' }, el('label', null, label, sp), r);
+}
+function seg(label, items, cur, onPick) {
+  const box = el('div', { class: 'seg' });
+  items.forEach((t, i) => {
+    const b = el('button', { class: i === cur ? 'on' : '', text: t, onclick: () => { for (const x of box.children) x.classList.remove('on'); b.classList.add('on'); onPick(i); } });
+    box.append(b);
+  });
+  return el('div', { class: 'field' }, label ? el('label', null, label) : null, box);
+}
+function check(label, val, fn) {
+  const c = el('input', { type: 'checkbox' }); c.checked = !!val;
+  c.addEventListener('change', () => fn(c.checked));
+  return el('label', { class: 'check' }, c, label);
+}
+function longPress(node, fn, ms) {
+  let t = 0, x = 0, y = 0;
+  node.addEventListener('pointerdown', e => { x = e.clientX; y = e.clientY; clearTimeout(t); t = setTimeout(() => { node._lp = true; fn(e); }, ms || 550); });
+  node.addEventListener('pointermove', e => { if (Math.abs(e.clientX - x) + Math.abs(e.clientY - y) > 12) clearTimeout(t); });
+  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) node.addEventListener(ev, () => clearTimeout(t));
+  node.addEventListener('contextmenu', e => { e.preventDefault(); clearTimeout(t); if (!node._lp) { node._lp = true; fn(e); } });
+  node.addEventListener('click', e => { if (node._lp) { e.stopPropagation(); e.preventDefault(); node._lp = false; } }, true);
+}
+const fold = s => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^\p{L}\p{N}]/gu, '');
+const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+function fmtMin(m) { m = Math.max(0, Math.round(m)); return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min'; }
+const SENT_END = /[.!?…]["'»”’)\]]*$/;
+
+/* ---------- library ---------- */
+let BOOKS = [];
+let shelves = LS.get('shelves', []);
+let curShelf = LS.get('curShelf', 'all');
+const coverURLs = new Map();
+const progressOf = b => { const p = LS.get('p_' + b.id, 0); return b.finished ? 1 : (b.words > 1 ? p / (b.words - 1) : 0); };
+const COVER_COLS = ['#7a3b2e', '#2e4a7a', '#3e6b48', '#6b3e6b', '#7a6230', '#2e6b6b', '#5a2e7a', '#7a2e4a'];
+
+async function loadLibrary() {
+  try { BOOKS = await dbAll('books'); } catch (e) { BOOKS = []; toast('Questo browser non permette di salvare i libri: ' + (e && e.message || e), 5000); }
+  renderLibrary();
+}
+function renderStats() {
+  const st = LS.get('stats', { days: {}, words: 0, ms: 0 });
+  const t = st.days[today()] || 0;
+  $('stats').textContent = st.words ? `Oggi ${nf(t)} parole · Totale ${nf(st.words)} · Media ${nf(st.ms ? st.words / (st.ms / 60000) : 0)} parole/min` : '';
+}
+function renderShelves() {
+  const box = $('shelves'); box.innerHTML = '';
+  if (curShelf !== 'all' && !shelves.some(s => s.id === curShelf)) curShelf = 'all';
+  const mk = (id, name) => {
+    const b = el('button', { class: curShelf === id ? 'on' : '', text: name, onclick: () => { curShelf = id; LS.set('curShelf', id); renderLibrary(); } });
+    if (id !== 'all') longPress(b, () => shelfMenu(id));
+    return b;
+  };
+  box.append(mk('all', 'Tutti i libri'));
+  for (const s of shelves) box.append(mk(s.id, s.name));
+  box.append(el('button', { text: '+ Nuova libreria', onclick: () => newShelf() }));
+}
+function newShelf(after) {
+  askText('Nuova libreria', '', 'Nome, per esempio Da leggere', name => {
+    if (!name) return;
+    const s = { id: 's' + Date.now().toString(36), name }; shelves.push(s); LS.set('shelves', shelves);
+    if (after) after(s); else { curShelf = s.id; LS.set('curShelf', s.id); }
+    renderLibrary();
+  });
+}
+function shelfMenu(id) {
+  const s = shelves.find(x => x.id === id); if (!s) return;
+  const list = el('div', { class: 'list' },
+    el('button', { text: 'Rinomina', onclick: () => { m.close(); askText('Rinomina libreria', s.name, '', n => { if (n) { s.name = n; LS.set('shelves', shelves); renderLibrary(); } }); } }),
+    el('button', { text: 'Elimina libreria (i libri restano)', onclick: () => {
+      m.close();
+      confirmSheet('Eliminare «' + s.name + '»?', 'I libri restano in «Tutti i libri».', 'Elimina', async () => {
+        shelves = shelves.filter(x => x.id !== id); LS.set('shelves', shelves);
+        for (const b of BOOKS) if ((b.shelves || []).includes(id)) { b.shelves = b.shelves.filter(x => x !== id); await dbPut('books', b.id, b); }
+        renderLibrary();
+      });
+    } }));
+  const m = sheet(s.name, list);
+}
+async function coverURL(b) {
+  if (coverURLs.has(b.id)) return coverURLs.get(b.id);
+  let u = null;
+  try { const blob = await dbGet('covers', b.id); if (blob) u = URL.createObjectURL(blob); } catch (e) { }
+  coverURLs.set(b.id, u);
+  return u;
+}
+function renderLibrary() {
+  renderShelves(); renderStats();
+  const q = fold($('q').value || ''), sort = $('sort').value;
+  let list = BOOKS.filter(b => curShelf === 'all' || (b.shelves || []).includes(curShelf));
+  if (q) list = list.filter(b => fold(b.title + ' ' + b.author).includes(q));
+  const cmp = {
+    recent: (a, b) => (b.lastRead || b.added) - (a.lastRead || a.added), added: (a, b) => b.added - a.added,
+    title: (a, b) => a.title.localeCompare(b.title, 'it'), author: (a, b) => (a.author || '').localeCompare(b.author || '', 'it'), progress: (a, b) => progressOf(b) - progressOf(a)
+  }[sort] || ((a, b) => b.added - a.added);
+  list.sort(cmp);
+  const g = $('grid'); g.innerHTML = '';
+  $('empty').hidden = BOOKS.length > 0;
+  if (!BOOKS.length) {
+    const ios = /iPad|iPhone|Macintosh/.test(navigator.userAgent) && 'ontouchend' in document;
+    const standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+    $('installHint').textContent = ios && !standalone ? 'Per averla come app: in Safari tocca il pulsante Condividi e poi «Aggiungi alla schermata Home».' : '';
+  }
+  if (BOOKS.length && !list.length) g.append(el('p', { class: 'dim', text: q ? 'Nessun libro trovato.' : 'Questa libreria è vuota. Apri il menu di un libro e scegli «Librerie…» per aggiungerlo.' }));
+  for (const b of list) {
+    const pct = progressOf(b);
+    const cov = el('div', { class: 'cover' });
+    const gen = el('div', { class: 'gen' }, b.title, el('small', { text: b.author || '' }));
+    let hsh = 0; for (const ch of b.title) hsh = (hsh * 31 + ch.charCodeAt(0)) | 0;
+    gen.style.background = COVER_COLS[Math.abs(hsh) % COVER_COLS.length];
+    cov.append(gen);
+    coverURL(b).then(u => { if (u) { cov.innerHTML = ''; cov.append(el('img', { src: u, alt: '' })); } });
+    const more = el('button', { class: 'more', 'aria-label': 'Menu del libro', html: '<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6" class="f"/><circle cx="12" cy="12" r="1.6" class="f"/><circle cx="19" cy="12" r="1.6" class="f"/></svg>', onclick: e => { e.stopPropagation(); bookMenu(b); } });
+    const card = el('div', { class: 'card', tabindex: 0, role: 'button', 'aria-label': b.title, onclick: () => openBook(b), onkeydown: e => { if (e.key === 'Enter') openBook(b); } },
+      cov, more, b.finished ? el('span', { class: 'done', text: 'Finito' }) : null,
+      el('div', { class: 't', text: b.title }), el('div', { class: 'a', text: (b.author || '—') + ' · ' + Math.round(pct * 100) + '%' }),
+      el('div', { class: 'pbar' }, el('i', { style: 'width:' + (pct * 100).toFixed(1) + '%' })));
+    longPress(card, () => bookMenu(b));
+    g.append(card);
+  }
+}
+function bookMenu(b) {
+  const go = fn => () => { m.close(); fn(); };
+  const list = el('div', { class: 'list' },
+    el('button', { text: 'Apri', onclick: go(() => openBook(b)) }),
+    el('button', { text: 'Librerie…', onclick: go(() => shelvesFor(b)) }),
+    el('button', { text: 'Informazioni sul libro', onclick: go(() => bookInfo(b)) }),
+    el('button', { text: 'Ricomincia dall\'inizio', onclick: go(async () => { LS.set('p_' + b.id, 0); b.finished = false; await dbPut('books', b.id, b); renderLibrary(); }) }),
+    el('button', { text: b.finished ? 'Segna come non finito' : 'Segna come finito', onclick: go(async () => { b.finished = !b.finished; await dbPut('books', b.id, b); renderLibrary(); }) }),
+    el('button', { text: 'Elimina libro', onclick: go(() => confirmSheet('Eliminare «' + b.title + '»?', 'Il libro, la posizione e i segnalibri verranno cancellati da questo dispositivo.', 'Elimina', () => { deleteBook(b); })) }));
+  const m = sheet(b.title, list);
+}
+function shelvesFor(b) {
+  const body = el('div');
+  const draw = () => {
+    body.innerHTML = '';
+    if (!shelves.length) body.append(el('p', { class: 'note', text: 'Non hai ancora librerie. Creane una qui sotto.' }));
+    for (const s of shelves) body.append(check(s.name, (b.shelves || []).includes(s.id), async v => {
+      b.shelves = (b.shelves || []).filter(x => x !== s.id); if (v) b.shelves.push(s.id);
+      await dbPut('books', b.id, b); renderLibrary();
+    }));
+    body.append(el('button', { text: '+ Nuova libreria', style: 'margin-top:10px', onclick: () => newShelf(async s => { b.shelves = (b.shelves || []).concat(s.id); await dbPut('books', b.id, b); draw(); }) }));
+  };
+  draw();
+  sheet('Librerie di «' + b.title + '»', body);
+}
+function bookInfo(b) {
+  const rows = [['Titolo', b.title], ['Autore', b.author || '—'], ['Lingua', b.language || '—'], ['Parole', nf(b.words)], ['Capitoli', nf(b.chapters || 0)],
+    ['Tempo di lettura', fmtMin(b.words / P.wpm) + ' a ' + P.wpm + ' parole/min'], ['Letto', Math.round(progressOf(b) * 100) + '%'], ['Aggiunto il', new Date(b.added).toLocaleDateString('it-IT')]];
+  sheet('Informazioni', el('div', { class: 'list' }, rows.map(([k, v]) => el('div', { class: 'row' }, el('span', { class: 'dim', style: 'width:9em;flex:none', text: k }), el('span', { text: v })))));
+}
+async function deleteBook(b) {
+  try { await dbDel('books', b.id); await dbDel('data', b.id); await dbDel('covers', b.id); await dbDelPrefix('blobs', b.id + '|'); } catch (e) { }
+  LS.del('p_' + b.id); LS.del('m_' + b.id); LS.del('back_' + b.id);
+  BOOKS = BOOKS.filter(x => x.id !== b.id);
+  renderLibrary();
+}
+async function importFiles(files) {
+  files = Array.from(files || []).filter(f => /\.epub$/i.test(f.name) || f.type === 'application/epub+zip');
+  if (!files.length) { toast('Scegli un file .epub'); return; }
+  let ok = 0, last = null;
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    toast(`Importo ${files.length > 1 ? (i + 1) + '/' + files.length + ': ' : ''}${f.name}…`, 60000);
+    try {
+      const { book, blobs, cover } = await Epub.parse(await f.arrayBuffer());
+      const dup = BOOKS.find(b => b.title === book.title && b.author === book.author && b.words === book.words.length);
+      if (dup) { toast('«' + book.title + '» è già nella libreria'); last = dup; continue; }
+      const id = 'b' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+      const meta = { id, title: book.title, author: book.author, language: book.language, words: book.words.length, chapters: book.chapters.length, added: Date.now(), lastRead: 0, shelves: curShelf !== 'all' ? [curShelf] : [], finished: false };
+      await dbPut('data', id, { words: book.words, flags: book.flags, chapters: book.chapters, images: book.images });
+      for (const p in blobs) await dbPut('blobs', id + '|' + p, blobs[p]);
+      if (cover) await dbPut('covers', id, cover);
+      await dbPut('books', id, meta);
+      BOOKS.push(meta); ok++; last = meta;
+    } catch (e) {
+      console.error(e);
+      toast('Non riesco ad aprire ' + f.name + ': ' + (e && e.message || e), 6000);
+      await new Promise(r => setTimeout(r, 2500));
+    }
+  }
+  renderLibrary();
+  if (ok) toast(ok === 1 ? 'Libro aggiunto' : ok + ' libri aggiunti');
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { }
+  if (ok === 1 && files.length === 1 && last) openBook(last);
+}
+
+/* ---------- reader ---------- */
+const W = $('word'), wctx = W.getContext('2d');
+let hintText = '';
+
+async function openBook(meta) {
+  let data;
+  try { data = await dbGet('data', meta.id); } catch (e) { }
+  if (!data) { toast('Non trovo i dati di questo libro. Prova a importarlo di nuovo.', 4000); return; }
+  for (const u of R.urls.values()) if (u) URL.revokeObjectURL(u);
+  R.urls.clear();
+  R.book = { title: meta.title, language: meta.language, words: data.words, flags: data.flags instanceof Uint8Array ? data.flags : new Uint8Array(data.flags), chapters: data.chapters, images: data.images || [] };
+  R.meta = meta;
+  const p = LS.get('p_' + meta.id, 0);
+  R.pos = clamp(p > 0 ? p - P.resumeBack : 0, 0, R.book.words.length - 1);
+  R.back = LS.get('back_' + meta.id, null);
+  R.imgK = -1; R.closedK = -1; R.ctxA = -1; R.ctxB = -1;
+  meta.lastRead = Date.now(); dbPut('books', meta.id, meta).catch(() => { });
+  $('lib').hidden = true; $('reader').hidden = false;
+  $('rTitle').textContent = meta.title;
+  $('media').hidden = true;
+  hintText = '';
+  updateModeUI();
+  try { await document.fonts.load('40px ' + FACES[P.wordFont][1].split(',')[0]); } catch (e) { }
+  showWord();
+  if (!P.sizeChosen) chooseSizeFirst();
+}
+function closeBook() {
+  pause(); savePos(true);
+  R.book = null;
+  $('reader').hidden = true; $('lib').hidden = false;
+  renderLibrary();
+}
+function savePos(force) {
+  if (!R.meta || !R.book) return;
+  const now = Date.now();
+  if (!force && now - R.lastSave < 1500) return;
+  R.lastSave = now;
+  LS.set('p_' + R.meta.id, R.pos);
+}
+const isPara = i => i >= 0 && i < R.book.flags.length && (R.book.flags[i] & 1);
+const isHead = i => i >= 0 && i < R.book.flags.length && (R.book.flags[i] & 2);
+function chapterAt(i) { const ch = R.book.chapters; let c = 0; for (let k = 0; k < ch.length; k++) { if (ch[k].startWord <= i) c = k; else break; } return c; }
+function chapterRange(i) { const ch = R.book.chapters, c = chapterAt(i); return [ch[c].startWord, c + 1 < ch.length ? ch[c + 1].startWord : R.book.words.length, c]; }
+
+/* word drawing: the focus letter always sits at 40% of the width */
+function pivotIndex(w) {
+  let s = 0, e = w.length; const ok = ch => /[\p{L}\p{N}]/u.test(ch);
+  while (s < e && !ok(w[s])) s++;
+  while (e > s && !ok(w[e - 1])) e--;
+  const len = e - s;
+  if (len <= 0) return Math.min(w.length - 1, Math.max(0, w.length >> 1));
+  const p = len <= 1 ? 0 : len <= 5 ? 1 : len <= 9 ? 2 : len <= 13 ? 3 : 4;
+  let idx = s + p;
+  if (!ok(w[idx])) { if (idx + 1 < e && ok(w[idx + 1])) idx++; else if (idx - 1 >= s) idx--; }
+  return idx;
+}
+function drawWord() {
+  if (!R.book) return;
+  const dpr = window.devicePixelRatio || 1, w = W.clientWidth || window.innerWidth, size = P.size, h = Math.round(size * 2.2);
+  if (W.width !== Math.round(w * dpr) || W.height !== Math.round(h * dpr)) { W.width = Math.round(w * dpr); W.height = Math.round(h * dpr); W.style.height = h + 'px'; }
+  const c = wctx; c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, w, h);
+  const margin = w * 0.04, px = w * 0.40, cy = h / 2;
+  c.strokeStyle = C.dim; c.globalAlpha = 0.45; c.lineWidth = 1.2;
+  const gT = h * 0.12, gB = h * 0.88, tk = h * 0.10;
+  c.beginPath(); c.moveTo(margin, gT); c.lineTo(w - margin, gT); c.moveTo(margin, gB); c.lineTo(w - margin, gB);
+  c.moveTo(px, gT); c.lineTo(px, gT + tk); c.moveTo(px, gB - tk); c.lineTo(px, gB); c.stroke();
+  c.globalAlpha = 1;
+  const fam = FACES[P.wordFont][1];
+  const word = R.book.words[R.pos] || '';
+  if (hintText || word === '▣') {
+    c.font = `${Math.round(size * 0.42)}px ${fam}`; c.fillStyle = C.dim; c.textBaseline = 'middle'; c.textAlign = 'center';
+    c.fillText(hintText || 'Immagine', w / 2, cy, w - 2 * margin); c.textAlign = 'left';
+    return;
+  }
+  const bold = isHead(R.pos) ? '700 ' : '';
+  let s = size; c.font = `${bold}${s}px ${fam}`;
+  c.textBaseline = 'alphabetic';
+  const m0 = c.measureText('Hx');
+  const asc = m0.actualBoundingBoxAscent || s * 0.72;
+  const base = cy + asc / 2;
+  const p = pivotIndex(word), pre = word.slice(0, p), piv = word.slice(p, p + 1), post = word.slice(p + 1);
+  let preW = c.measureText(pre).width, pivW = c.measureText(piv).width, postW = c.measureText(post).width;
+  let sc = 1;
+  if (preW + pivW / 2 > px - margin) sc = Math.min(sc, (px - margin) / (preW + pivW / 2));
+  if (postW + pivW / 2 > w - margin - px) sc = Math.min(sc, (w - margin - px) / (postW + pivW / 2));
+  if (sc < 1) { s *= sc; c.font = `${bold}${s}px ${fam}`; preW = c.measureText(pre).width; pivW = c.measureText(piv).width; }
+  const x0 = px - pivW / 2 - preW;
+  c.fillStyle = C.ink; c.fillText(pre, x0, base);
+  c.fillStyle = P.pivot ? C.acc : C.ink; c.fillText(piv, x0 + preW, base);
+  c.fillStyle = C.ink; c.fillText(post, x0 + preW + pivW, base);
+}
+
+function showWord() {
+  if (!R.book) return;
+  const B = R.book, n = B.words.length;
+  R.pos = clamp(R.pos, 0, n - 1);
+  drawWord();
+  const [a, b, ci] = chapterRange(R.pos);
+  $('rChap').textContent = B.chapters[ci] ? B.chapters[ci].title : '';
+  const sk = $('seek'); sk.min = a; sk.max = Math.max(a, b - 1); if (!R.seeking) sk.value = R.pos;
+  $('pPct').textContent = Math.floor(R.pos / Math.max(1, n - 1) * 100) + '%';
+  $('pLeft').textContent = '−' + fmtMin((b - R.pos) / P.wpm);
+  placeDot(a, b);
+  checkImage();
+  if (ctxVisible()) renderCtx();
+  savePos();
+}
+function placeDot(a, b) {
+  const d = $('dot');
+  if (R.back == null || R.back === R.pos || R.back >= R.book.words.length) { d.hidden = true; return; }
+  const f = R.back < a ? 0 : R.back >= b ? 1 : (R.back - a) / Math.max(1, b - 1 - a);
+  d.hidden = false;
+  d.style.left = `calc(11px + (100% - 22px) * ${f.toFixed(4)})`;
+  d.title = 'Torna dove eri (' + Math.floor(R.back / R.book.words.length * 100) + '%)';
+}
+function setBack(from) {
+  R.back = from; LS.set('back_' + R.meta.id, from);
+  const pill = $('back');
+  pill.textContent = '↩ Torna dove eri';
+  pill.hidden = false;
+  clearTimeout(pill._t); pill._t = setTimeout(() => { pill.hidden = true; }, 6000);
+}
+function goTo(p, opts) {
+  opts = opts || {};
+  const was = R.playing;
+  if (was) stopEngine();
+  const from = R.pos;
+  R.pos = clamp(p, 0, R.book.words.length - 1);
+  if (!opts.noBack && Math.abs(R.pos - from) > 30) setBack(from);
+  hintText = '';
+  showWord();
+  if (was) startEngine();
+}
+function jump(d) { goTo(R.pos + d, { noBack: Math.abs(d) <= 30 }); }
+function sentenceStart() {
+  const w = R.book.words; let i = R.pos;
+  const back = () => { while (i > 0 && !isPara(i) && !SENT_END.test(w[i - 1])) i--; };
+  back();
+  if (R.pos - i < 3 && i > 0) { i--; back(); }
+  goTo(Math.max(0, i), { noBack: true });
+}
+
+/* playback without voice */
+function delayFor(i) {
+  const base = 60000 / P.wpm, w = R.book.words[i] || '';
+  let f = 1;
+  if (w === '▣') return P.imgSec * 1000;
+  if (P.smart) {
+    const k = P.pause / 5;
+    const core = w.replace(/["'»”’)\]*]+$/, ''), last = core.slice(-1);
+    if ('.!?…'.includes(last)) f = 1 + 1.2 * k;
+    else if (',;:—–'.includes(last)) f = 1 + 0.6 * k;
+    const letters = (w.match(/[\p{L}\p{N}]/gu) || []).length;
+    if (letters > 8) f = Math.max(f, 1 + Math.min(0.4, (letters - 8) * 0.06));
+    else if (letters <= 3 && f === 1) f = 0.9;
+    if (isPara(i + 1)) f = Math.max(f, 1 + 1.4 * k);
+    if (isHead(i)) f = Math.max(f, 1 + 0.5 * k);
+  }
+  if (P.ramp && R.ramp < 6) f *= 1 + (6 - R.ramp) * 0.15;
+  return base * f;
+}
+function tick() {
+  if (!R.playing) return;
+  const d = delayFor(R.pos);
+  R.ramp++;
+  R.timer = setTimeout(() => {
+    if (!R.playing) return;
+    if (R.imgLeft > 0) { R.imgLeft -= d; if (R.imgLeft <= 0) hideImage(); }
+    if (R.pos >= R.book.words.length - 1) { endOfBook(); return; }
+    R.pos++; R.wordsRead++;
+    showWord();
+    if (R.pauseNow) { R.pauseNow = false; pause(); return; }
+    tick();
+  }, d);
+}
+function endOfBook() {
+  pause(); hintText = 'Fine del libro'; drawWord(); savePos(true);
+  if (R.meta && !R.meta.finished) { R.meta.finished = true; dbPut('books', R.meta.id, R.meta).catch(() => { }); }
+}
+let wakeLock = null;
+function setPlaying(on) {
+  R.playing = on;
+  $('playIcon').setAttribute('d', on ? 'M7 5h3.5v14H7zM13.5 5H17v14h-3.5z' : 'M8 5l11 7-11 7z');
+  $('bPlay').setAttribute('aria-label', on ? 'Pausa' : 'Avvia');
+  $('reader').classList.toggle('reading', on);
+  updateModeUI();
+  try {
+    if (on && navigator.wakeLock && !wakeLock) navigator.wakeLock.request('screen').then(l => { wakeLock = l; l.addEventListener('release', () => { wakeLock = null; }); }).catch(() => { });
+    if (!on && wakeLock) { wakeLock.release(); wakeLock = null; }
+  } catch (e) { }
+}
+function startEngine() { R.ramp = 0; if (P.tts) Tts.start(R.pos); else tick(); }
+function stopEngine() { clearTimeout(R.timer); Tts.stop(); }
+function play() {
+  if (!R.book || R.playing) return;
+  if (R.pos >= R.book.words.length - 1) R.pos = 0;
+  hintText = '';
+  R.playStart = Date.now(); R.wordsRead = 0;
+  setPlaying(true);
+  showWord();
+  startEngine();
+}
+function pause() {
+  if (!R.playing) return;
+  stopEngine();
+  setPlaying(false);
+  const ms = Date.now() - R.playStart;
+  if (R.wordsRead > 0 && ms > 0) {
+    const st = LS.get('stats', { days: {}, words: 0, ms: 0 });
+    st.days[today()] = (st.days[today()] || 0) + R.wordsRead; st.words += R.wordsRead; st.ms += ms;
+    LS.set('stats', st);
+  }
+  R.wordsRead = 0;
+  savePos(true);
+  showWord();
+}
+const togglePlay = () => R.playing ? pause() : play();
+
+/* images */
+function imageIndexAt(i) {
+  const im = R.book.images; let lo = 0, hi = im.length - 1, k = -1;
+  while (lo <= hi) { const m = (lo + hi) >> 1; if (im[m].wordIndex <= i) { k = m; lo = m + 1; } else hi = m - 1; }
+  return k;
+}
+async function imgURL(path) {
+  if (R.urls.has(path)) return R.urls.get(path);
+  let u = null;
+  try { const b = await dbGet('blobs', R.meta.id + '|' + path); if (b) u = URL.createObjectURL(b); } catch (e) { }
+  R.urls.set(path, u);
+  return u;
+}
+function checkImage() {
+  const k = imageIndexAt(R.pos);
+  if (k < 0) { if (R.imgK >= 0) { $('media').hidden = true; R.imgK = -1; } return; }
+  const near = R.pos - R.book.images[k].wordIndex <= 40;
+  if (k !== R.imgK) {
+    if (near && k !== R.closedK) showImage(k);
+    else if (R.imgK >= 0) { $('media').hidden = true; R.imgK = -1; }
+  }
+}
+async function showImage(k) {
+  R.imgK = k;
+  R.imgLeft = P.imgSec * 1000;
+  if (R.playing && P.imgPause && R.book.words[R.pos] !== '▣') R.pauseNow = true;
+  const u = await imgURL(R.book.images[k].path);
+  if (R.imgK !== k || !u) return;
+  $('mImg').src = u; $('media').hidden = false;
+}
+function hideImage() { $('media').hidden = true; R.imgLeft = 0; if (R.imgK >= 0) R.closedK = R.imgK; }
+
+/* full screen image with zoom */
+const Z = { s: 1, x: 0, y: 0, pts: new Map(), start: null, lastTap: 0, pan: null };
+function zApply() { $('fullIn').style.transform = `translate(${Z.x}px,${Z.y}px) scale(${Z.s})`; }
+function openFull() {
+  $('fImg').src = $('mImg').src; $('full').hidden = false; Z.s = 1; Z.x = 0; Z.y = 0; zApply();
+  R.fullWasPlaying = R.playing; pause();
+}
+function closeFull() { $('full').hidden = true; if (R.fullWasPlaying) play(); }
+{
+  const f = $('full');
+  const zoomAt = (mx, my, ns) => { ns = clamp(ns, 1, 8); Z.x = mx - (mx - Z.x) * (ns / Z.s); Z.y = my - (my - Z.y) * (ns / Z.s); Z.s = ns; if (Z.s === 1) { Z.x = 0; Z.y = 0; } zApply(); };
+  f.addEventListener('pointerdown', e => {
+    if (e.target.closest('button')) return;
+    f.setPointerCapture(e.pointerId);
+    Z.pts.set(e.pointerId, [e.clientX, e.clientY]);
+    if (Z.pts.size === 2) { const [a, b] = [...Z.pts.values()]; Z.start = { d: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1, s: Z.s }; }
+    else if (Z.pts.size === 1) {
+      const now = Date.now();
+      if (now - Z.lastTap < 300) zoomAt(e.clientX, e.clientY, Z.s > 1 ? 1 : 2.5);
+      Z.lastTap = now; Z.pan = [e.clientX, e.clientY];
+    }
+  });
+  f.addEventListener('pointermove', e => {
+    if (!Z.pts.has(e.pointerId)) return;
+    Z.pts.set(e.pointerId, [e.clientX, e.clientY]);
+    if (Z.pts.size === 2 && Z.start) {
+      const [a, b] = [...Z.pts.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+      zoomAt((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, Z.start.s * d / Z.start.d);
+    } else if (Z.pts.size === 1 && Z.s > 1 && Z.pan) {
+      Z.x += e.clientX - Z.pan[0]; Z.y += e.clientY - Z.pan[1]; Z.pan = [e.clientX, e.clientY]; zApply();
+    }
+  });
+  const up = e => { Z.pts.delete(e.pointerId); if (Z.pts.size < 2) Z.start = null; Z.pan = Z.pts.size === 1 ? [...Z.pts.values()][0] : null; };
+  f.addEventListener('pointerup', up); f.addEventListener('pointercancel', up);
+  f.addEventListener('wheel', e => { e.preventDefault(); zoomAt(e.clientX, e.clientY, Z.s * (e.deltaY < 0 ? 1.15 : 1 / 1.15)); }, { passive: false });
+}
+
+/* surrounding text */
+const ctxVisible = () => !!R.book && (!R.playing || P.textMode);
+function updateModeUI() {
+  const r = $('reader');
+  r.classList.toggle('reader-ctx', ctxVisible());
+  r.classList.toggle('hidebtn', P.hideBtn && !P.textMode);
+  r.classList.toggle('textmode', P.textMode);
+  $('rText').classList.toggle('on', P.textMode);
+  $('rTts').classList.toggle('on', P.tts);
+  $('hint').textContent = R.book && !R.playing ? 'Tocca la parola per iniziare · scorri a sinistra o a destra di una parola · tieni premuto per il menu' : '';
+  $('wpm').value = P.wpm;
+  $('wLbl').textContent = P.wpm + ' parole/min';
+  if (ctxVisible()) renderCtx(true);
+}
+function renderCtx(force) {
+  const B = R.book, n = B.words.length, box = $('ctx');
+  if (force || R.ctxA < 0 || R.pos < R.ctxA + 20 || R.pos > R.ctxB - 80) {
+    let a = Math.max(0, R.pos - 220); const lim = Math.max(0, a - 300);
+    while (a > lim && !isPara(a)) a--;
+    const b = Math.min(n, R.pos + 500);
+    const parts = []; let open = '';
+    for (let i = a; i < b; i++) {
+      if (i === a || isPara(i)) { if (open) parts.push(open); const h = isHead(i); parts.push(h ? '<h3>' : '<p>'); open = h ? '</h3>' : '</p>'; }
+      const w = B.words[i];
+      parts.push(w === '▣' ? `<span data-i="${i}" class="pic">[immagine]</span> ` : `<span data-i="${i}">${esc(w)}</span> `);
+    }
+    if (open) parts.push(open);
+    box.innerHTML = parts.join('');
+    R.ctxA = a; R.ctxB = b; R.curSpan = null;
+  }
+  const s = box.querySelector(`span[data-i="${R.pos}"]`);
+  if (R.curSpan && R.curSpan !== s) R.curSpan.classList.remove('cur');
+  if (s) {
+    s.classList.add('cur'); R.curSpan = s;
+    const top = s.offsetTop - box.offsetTop, h = box.clientHeight;
+    if (top < box.scrollTop + h * 0.15 || top > box.scrollTop + h * 0.7) box.scrollTop = top - h * 0.35;
+  }
+}
+$('ctx').addEventListener('click', e => {
+  const s = e.target.closest('span[data-i]'); if (!s) return;
+  goTo(+s.dataset.i, { noBack: true });
+});
+
+/* gestures on the word: tap = play/pause, swipe left = previous word, swipe right = next, pinch = size, long press = menu */
+{
+  const box = $('wordBox'); const pts = new Map(); let st = null, lp = 0, pinch = null, handled = false;
+  box.addEventListener('pointerdown', e => {
+    try { box.setPointerCapture(e.pointerId); } catch (x) { }
+    pts.set(e.pointerId, [e.clientX, e.clientY]);
+    if (pts.size === 1) {
+      st = { x: e.clientX, y: e.clientY }; handled = false;
+      clearTimeout(lp); lp = setTimeout(() => { handled = true; wordMenu(); }, 600);
+    } else if (pts.size === 2) {
+      clearTimeout(lp); handled = true;
+      const [a, b] = [...pts.values()]; pinch = { d: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1, s: P.size };
+    }
+  });
+  box.addEventListener('pointermove', e => {
+    if (!pts.has(e.pointerId)) return;
+    pts.set(e.pointerId, [e.clientX, e.clientY]);
+    if (pinch && pts.size === 2) {
+      const [a, b] = [...pts.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+      P.size = Math.round(clamp(pinch.s * d / pinch.d, 16, 140)); drawWord();
+    } else if (st && Math.abs(e.clientX - st.x) + Math.abs(e.clientY - st.y) > 12) clearTimeout(lp);
+  });
+  const end = e => {
+    if (!pts.has(e.pointerId)) return;
+    pts.delete(e.pointerId); clearTimeout(lp);
+    if (pinch) { if (!pts.size) { pinch = null; save(); } return; }
+    if (!st || handled) { st = null; return; }
+    const dx = e.clientX - st.x, dy = e.clientY - st.y;
+    if (e.type === 'pointerup') {
+      if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy)) jump(dx < 0 ? -1 : 1);
+      else if (Math.abs(dx) + Math.abs(dy) < 14) togglePlay();
+    }
+    st = null;
+  };
+  box.addEventListener('pointerup', end); box.addEventListener('pointercancel', end);
+  box.addEventListener('contextmenu', e => e.preventDefault());
+}
+function sentenceAround(i) {
+  const w = R.book.words; let a = i, b = i;
+  while (a > 0 && !isPara(a) && !SENT_END.test(w[a - 1])) a--;
+  while (b < w.length - 1 && !SENT_END.test(w[b]) && !isPara(b + 1)) b++;
+  return w.slice(a, Math.min(b + 1, a + 80)).join(' ');
+}
+const cleanWord = w => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+function copy(text) {
+  try { navigator.clipboard.writeText(text).then(() => toast('Copiato'), () => toast('Non riesco a copiare')); } catch (e) { toast('Non riesco a copiare'); }
+}
+function bookLang() {
+  if (P.ttsLang !== 'auto') return P.ttsLang;
+  const l = (R.book && R.book.language || '').slice(0, 2);
+  return l === 'en' ? 'en' : l === 'it' ? 'it' : (l || 'it');
+}
+function wordMenu() {
+  if (!R.book) return;
+  pause();
+  const w = cleanWord(R.book.words[R.pos] || ''); if (!w) return;
+  const lang = bookLang(), wl = lang === 'en' ? 'en' : 'it';
+  const list = el('div', { class: 'list' },
+    el('button', { text: 'Aggiungi segnalibro qui', onclick: () => { m.close(); addBookmark(); } }),
+    el('button', { text: 'Copia la parola', onclick: () => { copy(w); m.close(); } }),
+    el('button', { text: 'Copia la frase', onclick: () => { copy(sentenceAround(R.pos)); m.close(); } }),
+    el('a', { class: 'row', href: `https://${wl}.wiktionary.org/wiki/${encodeURIComponent(w.toLowerCase())}`, target: '_blank', rel: 'noopener', text: 'Significato (Wikizionario)' }),
+    el('a', { class: 'row', href: `https://translate.google.com/?sl=auto&tl=${lang === 'it' ? 'en' : 'it'}&text=${encodeURIComponent(w)}&op=translate`, target: '_blank', rel: 'noopener', text: 'Traduci' }));
+  const m = sheet('«' + w + '»', list);
+}
+
+/* reader dialogs */
+function tocSheet() {
+  pause();
+  const ch = R.book.chapters, cur = chapterAt(R.pos), list = el('div', { class: 'list' });
+  ch.forEach((c, i) => list.append(el('button', { class: i === cur ? 'cur' : '', onclick: () => { m.close(); goTo(c.startWord); } },
+    el('span', null, c.title, el('span', { class: 'sub', text: Math.floor(c.startWord / R.book.words.length * 100) + '%' })))));
+  const inp = el('input', { type: 'number', min: 0, max: 100, step: 'any', inputmode: 'decimal', placeholder: '%', style: 'width:110px', 'aria-label': 'Percentuale' });
+  const go = () => { const v = parseFloat(String(inp.value).replace(',', '.')); if (isNaN(v)) return false; m.close(); goTo(Math.round(clamp(v, 0, 100) / 100 * (R.book.words.length - 1))); };
+  inp.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+  const pctRow = el('div', { class: 'field', style: 'display:flex;gap:8px;align-items:center' }, el('b', { text: 'Vai a' }), inp, el('button', { class: 'pri', text: 'Vai', onclick: go }));
+  const m = sheet('Capitoli', el('div', null, pctRow, list));
+  const c = list.children[cur]; if (c) setTimeout(() => c.scrollIntoView({ block: 'center' }), 30);
+}
+function snippet(i, len) {
+  len = len || 1;
+  const w = R.book.words, a = Math.max(0, i - 6), b = Math.min(w.length, i + len + 8);
+  return w.slice(a, i).map(esc).join(' ') + ' <mark>' + w.slice(i, i + len).map(esc).join(' ') + '</mark> ' + w.slice(i + len, b).map(esc).join(' ');
+}
+let lastQuery = '';
+function searchSheet() {
+  pause();
+  const inp = el('input', { type: 'search', placeholder: 'Parola o frase', style: 'flex:1', 'aria-label': 'Cerca nel libro' }); inp.value = lastQuery;
+  const res = el('div', { class: 'list', style: 'margin-top:10px' });
+  const run = () => {
+    const q = inp.value.trim().split(/\s+/).map(fold).filter(Boolean); lastQuery = inp.value;
+    res.innerHTML = ''; if (!q.length) return;
+    const w = R.book.words, out = [];
+    for (let i = 0; i + q.length <= w.length && out.length < 300; i++) {
+      let ok = true;
+      for (let k = 0; k < q.length; k++) {
+        const f = fold(w[i + k]);
+        const mt = q.length === 1 ? f.includes(q[0]) : k === 0 ? f.endsWith(q[k]) : k === q.length - 1 ? f.startsWith(q[k]) : f === q[k];
+        if (!mt) { ok = false; break; }
+      }
+      if (ok) out.push(i);
+    }
+    res.append(el('p', { class: 'note', text: out.length ? (out.length >= 300 ? 'Primi 300 risultati' : out.length + (out.length === 1 ? ' risultato' : ' risultati')) : 'Nessun risultato' }));
+    for (const i of out) res.append(el('button', { onclick: () => { m.close(); goTo(i); } }, el('span', { html: '…' + snippet(i, q.length) + '…' + `<span class="sub">${esc(R.book.chapters[chapterAt(i)].title)} · ${Math.floor(i / w.length * 100)}%</span>` })));
+  };
+  inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); run(); } });
+  const m = sheet('Cerca nel libro', el('div', null, el('div', { style: 'display:flex;gap:8px' }, inp, el('button', { class: 'pri', text: 'Cerca', onclick: run })), res));
+  if (lastQuery) run();
+  setTimeout(() => inp.focus(), 50);
+}
+const marksOf = () => LS.get('m_' + R.meta.id, []);
+function addBookmark(after) {
+  const at = R.pos;
+  askText('Segnalibro', '', 'Nota (facoltativa)', note => {
+    const m = marksOf(); m.push({ pos: at, note, t: Date.now() }); m.sort((a, b) => a.pos - b.pos);
+    LS.set('m_' + R.meta.id, m); toast('Segnalibro aggiunto'); if (after) after();
+  }, true);
+}
+function marksSheet() {
+  pause();
+  const body = el('div');
+  const draw = () => {
+    body.innerHTML = '';
+    body.append(el('button', { class: 'pri', text: '+ Segnalibro qui', onclick: () => addBookmark(draw) }));
+    const ms = marksOf();
+    if (!ms.length) body.append(el('p', { class: 'note', text: 'Nessun segnalibro. Puoi aggiungerne uno anche tenendo premuta la parola.' }));
+    const list = el('div', { class: 'list', style: 'margin-top:8px' });
+    ms.forEach((mk, idx) => {
+      list.append(el('div', { class: 'vrow' },
+        el('button', { class: 'n', style: 'background:transparent;text-align:left;padding:6px 0', onclick: () => { s.close(); goTo(mk.pos); } },
+          el('span', null, mk.note ? el('b', { text: mk.note }) : null, el('span', { class: 'sub', html: '…' + snippet(mk.pos) + '… · ' + Math.floor(mk.pos / R.book.words.length * 100) + '%' }))),
+        el('button', { text: 'Nota', onclick: () => askText('Nota del segnalibro', mk.note, 'Nota', v => { const a = marksOf(); if (a[idx]) a[idx].note = v; LS.set('m_' + R.meta.id, a); draw(); }, true) }),
+        el('button', { text: 'Elimina', onclick: () => { const a = marksOf(); a.splice(idx, 1); LS.set('m_' + R.meta.id, a); draw(); } })));
+    });
+    body.append(list);
+  };
+  draw();
+  const s = sheet('Segnalibri', body);
+}
+function aaSheet() {
+  const fonts = FACES.map(f => f[0]);
+  pause();
+  const body = el('div', null,
+    el('h4', { text: 'Testo intorno' }),
+    slider('Dimensione', 12, 40, 1, P.ctxSize, v => v + ' px', v => { P.ctxSize = v; save(); applyTheme(); renderCtx(); }),
+    slider('Interlinea', 1, 2, 0.05, P.ctxLh, v => v.toFixed(2).replace('.', ','), v => { P.ctxLh = v; save(); applyTheme(); }),
+    slider('Margini', 0, 120, 4, P.ctxMar, v => v + ' px', v => { P.ctxMar = v; save(); applyTheme(); }),
+    seg('Allineamento', ['A sinistra', 'Giustificato'], P.ctxJust ? 1 : 0, i => { P.ctxJust = i === 1; save(); applyTheme(); }),
+    seg('Carattere', fonts, P.ctxFont, i => { P.ctxFont = i; save(); applyTheme(); }),
+    el('h4', { text: 'Parola' }),
+    slider('Dimensione', 16, 140, 1, P.size, v => v + ' px', v => { P.size = v; save(); drawWord(); }),
+    seg('Carattere', fonts, P.wordFont, i => { P.wordFont = i; save(); document.fonts.load('40px ' + FACES[i][1].split(',')[0]).catch(() => { }).then(drawWord); }));
+  sheet('Testo e carattere', body, [{ t: 'Fatto' }], { clear: true });
+}
+function chooseSizeFirst() {
+  const body = el('div', null, el('p', { text: 'Scegli quanto grande vuoi la parola. Puoi cambiarla quando vuoi da Aa o allargando due dita sulla parola.' }),
+    slider('Dimensione della parola', 16, 140, 1, P.size, v => v + ' px', v => { P.size = v; drawWord(); }));
+  sheet('Dimensione della parola', body, [{ t: 'Va bene', pri: true }], { clear: true, onClose: () => { P.sizeChosen = true; save(); } });
+}
+function colorsSheet() {
+  const prev = el('div', { class: 'preview' });
+  const drawPrev = () => { prev.style.background = C.bg; prev.style.color = C.ink; prev.innerHTML = `le<b style="color:${C.acc}">t</b>tura`; };
+  const sw = (cols, names, key) => {
+    const box = el('div', { class: 'sw' });
+    cols.forEach((c, i) => {
+      const b = el('button', { class: P[key] === i ? 'on' : '', style: 'background:' + c, 'aria-label': names[i], title: names[i], onclick: () => { P[key] = i; save(); applyTheme(); drawPrev(); for (const x of box.querySelectorAll('button')) x.classList.remove('on'); b.classList.add('on'); } });
+      box.append(el('div', null, b, el('small', { text: names[i] })));
+    });
+    return box;
+  };
+  drawPrev();
+  sheet('Colori', el('div', null, prev, el('h4', { text: 'Sfondo' }), sw(BG, BG_NAMES, 'bg'), el('h4', { text: 'Colore della lettera e dei pulsanti' }), sw(AC, AC_NAMES, 'accent')), [{ t: 'Fatto' }]);
+}
+function feedbackSheet() {
+  const kinds = [['Idea o richiesta', 'Richiesta', 'Scrivi qui la tua idea o richiesta:\n\n'], ['Segnala un problema', 'Problema', 'Cosa è successo? Cosa stavi facendo (quale libro, quale schermata)?\n\n'], ['Altro', 'Feedback', '\n\n']];
+  const info = `\n\n\n---\nParola web ${VERSION} · ${navigator.userAgent}`;
+  const body = el('div');
+  const draw = () => {
+    body.innerHTML = '';
+    const to = P.mailTo;
+    if (to) body.append(el('div', { class: 'list' }, kinds.map(([t, tag, hint]) => el('a', { class: 'row', href: `mailto:${encodeURIComponent(to).replace('%40', '@')}?subject=${encodeURIComponent('[Parola] ' + tag)}&body=${encodeURIComponent(hint + info)}`, text: t }))));
+    const inp = el('input', { type: 'email', placeholder: 'Indirizzo email per il feedback', style: 'flex:1', 'aria-label': 'Indirizzo email per il feedback' }); inp.value = to;
+    body.append(el('p', { class: 'note', text: to ? 'Si apre l\'app Mail con il messaggio pronto, oggetto «[Parola]». Se non si apre, scrivi a ' + to + '.' : 'Scrivi una volta l\'indirizzo a cui mandare idee e problemi: si aprirà l\'app Mail con il messaggio pronto, oggetto «[Parola]».' }),
+      el('div', { style: 'display:flex;gap:8px;margin-top:8px' }, inp, el('button', { text: 'Salva', onclick: () => { P.mailTo = inp.value.trim(); save(); draw(); } })));
+  };
+  draw();
+  sheet('Feedback e richieste', body);
+}
+function settingsSheet() {
+  pause();
+  const body = el('div', null,
+    slider('Velocità', 50, 1500, 10, P.wpm, v => v + ' parole/min', v => { P.wpm = v; save(); updateModeUI(); }),
+    slider('Lunghezza delle pause (parola e voce)', 0, 10, 1, P.pause, v => PAUSE_NAMES[v], v => { P.pause = v; save(); }),
+    check('Pause intelligenti (punteggiatura, parole lunghe, paragrafi)', P.smart, v => { P.smart = v; save(); }),
+    check('Partenza graduale', P.ramp, v => { P.ramp = v; save(); }),
+    check('Lettera di fissazione colorata', P.pivot, v => { P.pivot = v; save(); drawWord(); }),
+    check('Nascondi i pulsanti durante la lettura', P.hideBtn, v => { P.hideBtn = v; save(); updateModeUI(); }),
+    slider('Alla riapertura torna indietro di', 0, 30, 1, P.resumeBack, v => v + ' parole', v => { P.resumeBack = v; save(); }),
+    el('h4', { text: 'Immagini' }),
+    slider('Restano visibili per', 1, 30, 1, P.imgSec, v => v + ' secondi', v => { P.imgSec = v; save(); }),
+    check('Metti in pausa quando arriva un\'immagine', P.imgPause, v => { P.imgPause = v; save(); }),
+    el('h4', { text: 'Lettura ad alta voce' }),
+    seg('Lingua della voce', ['Automatica', 'Italiano', 'Inglese'], ['auto', 'it', 'en'].indexOf(P.ttsLang), i => { P.ttsLang = ['auto', 'it', 'en'][i]; save(); }),
+    el('button', { text: 'Scegli la voce…', onclick: voicesSheet }),
+    el('h4', { text: 'Altro' }),
+    el('div', { class: 'seg' }, el('button', { text: 'Colori…', onclick: colorsSheet }), el('button', { text: 'Feedback e richieste…', onclick: feedbackSheet })),
+    el('p', { class: 'note', text: `Parola web ${VERSION}. I libri sono salvati solo in questo browser, su questo dispositivo.` }));
+  sheet('Impostazioni', body, [{ t: 'Fatto' }]);
+}
+
+/* text to speech with the device voices */
+const Tts = (() => {
+  const ss = window.speechSynthesis;
+  let session = 0, est = 0, msPerChar = 60, boundaryOk = false, pauseT = 0;
+  const BASE = 175;
+  const voicesFor = lang => (ss ? ss.getVoices() : []).filter(v => v.lang.toLowerCase().replace('_', '-').startsWith(lang));
+  function pickVoice(lang) {
+    const vs = voicesFor(lang); if (!vs.length) return null;
+    const want = P['voice_' + lang];
+    return vs.find(v => v.voiceURI === want) || vs.find(v => /premium|enhanced|migliorat/i.test(v.name)) || vs.find(v => v.default) || vs.find(v => v.localService) || vs[0];
+  }
+  function chunkAt(p) {
+    const w = R.book.words, n = w.length; let e = p;
+    while (e < n && w[e] === '▣') e++;
+    if (e > p) return { img: true, p, e };
+    const words = [];
+    for (e = p; e < n && e - p < 40; e++) {
+      if (w[e] === '▣') break;
+      if (e > p && isPara(e)) break;
+      words.push(w[e]);
+      if (SENT_END.test(w[e]) && words.length >= 3) { e++; break; }
+      if (e - p >= 28 && /[,;:]$/.test(w[e])) { e++; break; }
+    }
+    if (!words.length) { words.push(w[p]); e = p + 1; }
+    let text = ''; const offs = [];
+    for (const x of words) { offs.push(text.length); text += x.replace(/­/g, '') + ' '; }
+    return { p, e, text, offs };
+  }
+  function setWord(s, p) { if (s !== session || !R.playing) return; if (p !== R.pos) { R.pos = p; R.wordsRead++; showWord(); } }
+  function speakFrom(p, s) {
+    if (s !== session || !R.playing) return;
+    if (p >= R.book.words.length) { endOfBook(); return; }
+    const ch = chunkAt(p);
+    if (ch.img) { setWord(s, p); pauseT = setTimeout(() => speakFrom(ch.e, s), P.imgSec * 1000); return; }
+    const lang = bookLang();
+    const u = new SpeechSynthesisUtterance(ch.text);
+    const v = pickVoice(lang);
+    if (v) { u.voice = v; u.lang = v.lang; } else u.lang = lang === 'en' ? 'en-US' : lang === 'it' ? 'it-IT' : lang;
+    u.rate = clamp(P.wpm / BASE, 0.5, 2);
+    let gotB = false, t0 = 0;
+    const idxOf = ci => { let k = 0; while (k + 1 < ch.offs.length && ch.offs[k + 1] <= ci) k++; return k; };
+    u.onstart = () => {
+      if (s !== session) return;
+      t0 = performance.now();
+      clearInterval(est);
+      est = setInterval(() => {
+        if (s !== session || gotB) { clearInterval(est); return; }
+        if (boundaryOk && performance.now() - t0 < 900) return;
+        setWord(s, ch.p + idxOf((performance.now() - t0) / msPerChar));
+      }, 60);
+    };
+    u.onboundary = e => {
+      if (s !== session) return;
+      if (e.name && e.name !== 'word') return;
+      gotB = true; boundaryOk = true;
+      setWord(s, ch.p + idxOf(e.charIndex));
+    };
+    u.onend = () => {
+      clearInterval(est);
+      if (s !== session) return;
+      if (t0) { const per = (performance.now() - t0) / Math.max(1, ch.text.length); if (per > 5 && per < 400) msPerChar = msPerChar * 0.6 + per * 0.4; }
+      const last = R.book.words[ch.e - 1] || '';
+      let gap = isPara(ch.e) ? 320 : SENT_END.test(last) ? 200 : /[,;:]$/.test(last) ? 90 : 20;
+      gap = gap * (P.pause / 5) / Math.max(0.4, P.wpm / 300);
+      if (ch.e >= R.book.words.length) { endOfBook(); return; }
+      setWord(s, ch.e);
+      pauseT = setTimeout(() => speakFrom(ch.e, s), gap);
+    };
+    u.onerror = e => { if (s !== session) return; if (e.error === 'interrupted' || e.error === 'canceled') return; clearInterval(est); toast('Errore della voce: ' + e.error); pause(); };
+    ss.speak(u);
+  }
+  return {
+    voicesFor, pickVoice,
+    start(p) {
+      if (!ss) { toast('Questo browser non ha la lettura ad alta voce'); P.tts = false; save(); updateModeUI(); tick(); return; }
+      session++;
+      ss.cancel();
+      if (P.wpm > 2 * BASE) hintOnce('La voce arriva al massimo a circa ' + (2 * BASE) + ' parole al minuto.');
+      speakFrom(p, session);
+    },
+    stop() { session++; clearTimeout(pauseT); clearInterval(est); if (ss) ss.cancel(); },
+    test(v, text) { if (!ss) return; session++; ss.cancel(); const u = new SpeechSynthesisUtterance(text); u.voice = v; u.lang = v.lang; ss.speak(u); }
+  };
+})();
+let hinted = false;
+function hintOnce(m) { if (hinted) return; hinted = true; toast(m, 4000); }
+function voicesSheet() {
+  pause();
+  const body = el('div');
+  const draw = () => {
+    body.innerHTML = '';
+    for (const [lang, title, sample] of [['it', 'Italiano', 'Ciao! Questa è la voce che leggerà i tuoi libri.'], ['en', 'Inglese', 'Hello! This is the voice that will read your books.']]) {
+      body.append(el('h4', { text: title }));
+      const vs = Tts.voicesFor(lang), cur = Tts.pickVoice(lang);
+      if (!vs.length) body.append(el('p', { class: 'note', text: 'Nessuna voce in ' + title.toLowerCase() + ' su questo dispositivo.' }));
+      for (const v of vs) {
+        const using = cur && cur.voiceURI === v.voiceURI;
+        body.append(el('div', { class: 'vrow' },
+          el('span', { class: 'n' }, v.name, el('span', { class: 'sub dim', style: 'display:block;font-size:13px', text: v.lang + (v.localService ? '' : ' · online') })),
+          el('button', { text: 'Prova', onclick: () => Tts.test(v, sample) }),
+          el('button', { class: using ? 'on' : '', text: using ? 'In uso' : 'Usa questa', onclick: () => { P['voice_' + lang] = v.voiceURI; save(); draw(); } })));
+      }
+    }
+    body.append(el('p', { class: 'note', html: 'Su iPad puoi scaricare voci migliori (quelle «Migliorata» o «Premium»): <b>Impostazioni › Accessibilità › Contenuto letto › Voci</b>. Dopo averle scaricate chiudi e riapri Parola.' }));
+  };
+  draw();
+  if (window.speechSynthesis) speechSynthesis.onvoiceschanged = draw;
+  sheet('Voci', body, [{ t: 'Fatto' }]);
+}
+
+/* wiring */
+$('bImport').onclick = () => $('file').click();
+$('file').onchange = e => { importFiles(e.target.files); e.target.value = ''; };
+$('bColors').onclick = colorsSheet;
+$('bFeedback').onclick = feedbackSheet;
+$('q').oninput = renderLibrary;
+$('sort').value = LS.get('sort', 'recent');
+$('sort').onchange = () => { LS.set('sort', $('sort').value); renderLibrary(); };
+$('lib').addEventListener('dragover', e => e.preventDefault());
+$('lib').addEventListener('drop', e => { e.preventDefault(); importFiles(e.dataTransfer.files); });
+$('rBack').onclick = closeBook;
+$('rToc').onclick = tocSheet;
+$('rSearch').onclick = searchSheet;
+$('rMarks').onclick = marksSheet;
+$('rText').onclick = () => { P.textMode = !P.textMode; save(); updateModeUI(); toast(P.textMode ? 'Testo intorno sempre visibile' : 'Testo intorno solo in pausa'); };
+$('rAa').onclick = aaSheet;
+$('rTts').onclick = () => {
+  const was = R.playing; if (was) stopEngine();
+  P.tts = !P.tts; save(); updateModeUI();
+  toast(P.tts ? 'Lettura ad alta voce attiva' : 'Voce spenta');
+  if (was) startEngine();
+};
+$('rSet').onclick = settingsSheet;
+$('bPlay').onclick = togglePlay;
+$('bSent').onclick = sentenceStart;
+for (const b of document.querySelectorAll('[data-j]')) b.onclick = () => jump(+b.dataset.j);
+$('mClose').onclick = hideImage;
+$('mZoom').onclick = openFull;
+$('mImg').onclick = openFull;
+$('fClose').onclick = closeFull;
+$('dot').onclick = () => { if (R.back == null) return; const b = R.back; R.back = R.pos; LS.set('back_' + R.meta.id, R.back); goTo(b, { noBack: true }); $('back').hidden = true; };
+$('back').onclick = () => $('dot').click();
+{
+  const sk = $('seek');
+  sk.addEventListener('pointerdown', () => { R.seekFrom = R.pos; pause(); R.seeking = true; });
+  sk.addEventListener('input', () => { if (R.seekFrom == null) R.seekFrom = R.pos; R.pos = +sk.value; hintText = ''; showWord(); });
+  sk.addEventListener('change', () => {
+    R.seeking = false;
+    if (R.seekFrom != null && Math.abs(R.pos - R.seekFrom) > 30) setBack(R.seekFrom);
+    R.seekFrom = null; showWord();
+  });
+}
+const setWpm = v => { P.wpm = clamp(Math.round(v / 10) * 10, 50, 1500); save(); updateModeUI(); };
+$('wpm').oninput = e => setWpm(+e.target.value);
+$('wDown').onclick = () => setWpm(P.wpm - 10);
+$('wUp').onclick = () => setWpm(P.wpm + 10);
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && sheets.length) { sheets[sheets.length - 1](); return; }
+  const ae = document.activeElement;
+  if (!R.book || sheets.length || (ae && /INPUT|TEXTAREA|SELECT/.test(ae.tagName) && ae.type !== 'range')) return;
+  if (!$('full').hidden) { if (e.key === 'Escape') closeFull(); return; }
+  if (e.key === ' ') { e.preventDefault(); togglePlay(); }
+  else if (e.key === 'ArrowLeft') { e.preventDefault(); jump(e.shiftKey ? -10 : -1); }
+  else if (e.key === 'ArrowRight') { e.preventDefault(); jump(e.shiftKey ? 10 : 1); }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); setWpm(P.wpm + 10); }
+  else if (e.key === 'ArrowDown') { e.preventDefault(); setWpm(P.wpm - 10); }
+});
+document.addEventListener('visibilitychange', () => { if (document.hidden) { pause(); savePos(true); } });
+window.addEventListener('pagehide', () => savePos(true));
+let rsT = 0;
+window.addEventListener('resize', () => { clearTimeout(rsT); rsT = setTimeout(() => { if (R.book) { drawWord(); if (ctxVisible()) renderCtx(true); } }, 80); });
+
+applyTheme();
+updateModeUI();
+loadLibrary();
+if (document.fonts) document.fonts.load('40px Atkinson').then(() => { if (R.book) drawWord(); }).catch(() => { });
+try {
+  if ('serviceWorker' in navigator && location.protocol === 'https:' && window.top === window) navigator.serviceWorker.register('sw.js').catch(() => { });
+} catch (e) { }
+window.Parola = { R, P, openBook, importFiles, books: () => BOOKS, play, pause, jump, goTo };
+}
