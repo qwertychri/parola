@@ -1154,7 +1154,7 @@ window.addEventListener('resize', () => { if (L.editing) setTimeout(drawFrames, 
    One row per key in table kv: shelves, book:<id>, pos:<id>, marks:<id>; EPUB files in bucket books/<user>/<id>.epub.
    lastL/lastR hold, per key, the local and the server value as they were after the last sync, so each side's own
    changes are recognised even when the two apps describe the same thing a little differently (word counts). */
-const SUPA = Object.assign({ url: 'https://YOUR-PROJECT.supabase.co', key: 'YOUR-PUBLISHABLE-KEY' }, LS.get('supa', {}));
+const SUPA = Object.assign({ url: 'https://lrvwtwxiicbwuhxeuqpy.supabase.co', key: 'sb_publishable_ntXVWzub4fzGS_H14SFGPw_ceILt-DC' }, LS.get('supa', {}));
 const Sync = (() => {
   let auth = LS.get('auth', null);
   let lastL = LS.get('sync_l', {}), lastR = LS.get('sync_r', {}), up = LS.get('sync_up', {});
@@ -1335,7 +1335,7 @@ const Sync = (() => {
       if (Ls !== lastL[k]) push.push([k, L]);               // changed here: this device wins
       else if (Rs !== lastR[k]) {                          // changed elsewhere
         if (await apply(k, Rv)) { lastR[k] = Rs; settled.push(k); changed = true; }
-      } else push.push([k, L]);
+      }                                                    // else: same thing, described differently by the two apps
     }
     if (push.length) {
       const now = Date.now();
