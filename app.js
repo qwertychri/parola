@@ -20,7 +20,13 @@ function db() {
     let r;
     try { r = indexedDB.open('parola', 2); } catch (e) { rej(e); return; }
     r.onupgradeneeded = () => { const d = r.result; for (const s of ['books', 'data', 'blobs', 'covers', 'files']) if (!d.objectStoreNames.contains(s)) d.createObjectStore(s); };
-    r.onsuccess = () => res(r.result);
+    r.onblocked = () => toast('Per aggiornare Parola chiudi le altre schede o finestre di Parola aperte, poi ricarica questa pagina.', 15000);
+    r.onsuccess = () => {
+      const d = r.result;
+      // a newer Parola opened in another tab needs the database: let it, and reload into the new version
+      d.onversionchange = () => { d.close(); dbP = null; toast('Parola è stata aggiornata in un\'altra scheda: ricarico…'); setTimeout(() => location.reload(), 900); };
+      res(d);
+    };
     r.onerror = () => rej(r.error);
   });
   return dbP;
