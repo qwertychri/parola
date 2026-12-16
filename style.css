@@ -177,3 +177,22 @@ kbd{flex:none;min-width:8.5em;font:inherit;font-weight:700;font-size:14px;backgr
 .editbar button{min-width:44px;font-weight:700}
 .editing .rbot{opacity:.35;pointer-events:none}
 .free #wordBox{z-index:2}
+
+/* iPhone and other narrow phones */
+.phone{display:none}
+@media(max-width:560px){
+  .phone{display:inline-grid}
+  .nophone,.desk{display:none!important}
+  .lhead h1{flex:1 0 auto}
+  .ctrl{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px}
+  .ctrl button{max-width:none;min-height:42px}
+  .ctrl [data-j="-100"]{order:1}.ctrl [data-j="-50"]{order:2}.ctrl [data-j="-10"]{order:3}
+  .ctrl [data-j="10"]{order:4}.ctrl [data-j="50"]{order:5}.ctrl [data-j="100"]{order:6}
+  .ctrl #bSent{order:7;grid-column:span 2}
+  .ctrl .play{order:8;grid-column:span 4;max-width:none;min-height:50px}
+  #wLbl{min-width:0;font-size:13px}
+  .hint{font-size:13px}
+  .rtop{padding:4px 2px}
+  .backpill{top:calc(56px + env(safe-area-inset-top))}
+  .sheet{max-height:92vh}
+}

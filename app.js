@@ -5,7 +5,7 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const nf = n => Math.round(n).toLocaleString('it-IT');
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const VERSION = '1.8';
+const VERSION = '1.9';
 
 /* ---------- storage ---------- */
 const mem = {};
@@ -1685,6 +1685,15 @@ $('rTts').onclick = () => {
   if (was) startEngine();
 };
 $('rSet').onclick = settingsSheet;
+$('rMore').onclick = () => {
+  pause();
+  const go = id => () => { m.close(); $(id).click(); };
+  const m = sheet('Altro', el('div', { class: 'list' },
+    el('button', { text: 'Cerca nel libro', onclick: go('rSearch') }),
+    el('button', { text: 'Segnalibri', onclick: go('rMarks') }),
+    el('button', { text: P.textMode ? 'Testo intorno: sempre visibile (tocca per solo in pausa)' : 'Testo intorno: solo in pausa (tocca per sempre visibile)', onclick: go('rText') }),
+    el('button', { text: 'Disponi parola e testo', onclick: go('rLayout') })));
+};
 $('bPlay').onclick = togglePlay;
 $('bSent').onclick = sentenceStart;
 for (const b of document.querySelectorAll('[data-j]')) b.onclick = () => jump(+b.dataset.j);
