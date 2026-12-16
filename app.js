@@ -5,7 +5,7 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const nf = n => Math.round(n).toLocaleString('it-IT');
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const VERSION = '1.6';
+const VERSION = '1.7';
 
 /* ---------- storage ---------- */
 const mem = {};
@@ -1041,37 +1041,24 @@ function charactersSheet() {
 /* text to speech with the device voices */
 const Tts = (() => {
   const ss = window.speechSynthesis;
+  let wdT = 0, lastDiag = '';
   let session = 0, est = 0, msPerChar = 60, boundaryOk = false, pauseT = 0;
   const BASE = 175;
-  const voicesAll = lang => (ss ? ss.getVoices() : []).filter(v => v.lang.toLowerCase().replace('_', '-').startsWith(lang));
+  // On iPad/iPhone/Mac Safari lists also Eloquence and "novelty" voices, and some voices twice.
+  // Keep only Apple's own system voices (com.apple.voice.*), one per name.
+  const isApple = () => (ss ? ss.getVoices() : []).some(v => /^com\.apple\./.test(v.voiceURI));
+  const voicesAll = lang => {
+    const all = (ss ? ss.getVoices() : []).filter(v => v.lang.toLowerCase().replace('_', '-').startsWith(lang));
+    const sys = isApple() ? all.filter(v => /^com\.apple\.voice\./.test(v.voiceURI)) : all;
+    const seen = new Set();
+    return (sys.length ? sys : all).filter(v => { const k = v.name + '|' + v.lang; if (seen.has(k)) return false; seen.add(k); return true; });
+  };
   // voices that a check found silent (on iPad: listed but not downloaded) are left out
-  const voicesFor = lang => { const ok = LS.get('vok', {}); const all = voicesAll(lang), good = all.filter(v => ok[v.voiceURI] !== false); return good.length ? good : all; };
-  // speak a word almost silently and see whether the voice really talks
-  function probe(v) {
-    return new Promise(res => {
-      let t0 = 0, done = false;
-      const fin = ok => { if (done) return; done = true; clearTimeout(to); res(ok); };
-      const u = new SpeechSynthesisUtterance(v.lang.startsWith('it') ? 'prova di voce' : 'voice test');
-      u.voice = v; u.lang = v.lang; u.volume = 0.01;
-      u.onstart = () => { t0 = performance.now(); };
-      u.onend = () => fin(t0 > 0 && performance.now() - t0 > 150);
-      u.onerror = () => fin(false);
-      const to = setTimeout(() => { try { ss.cancel(); } catch (e) { } fin(false); }, 4000);
-      Tts._u = u; ss.speak(u);
-    });
-  }
-  async function checkVoices(onProgress) {
-    if (!ss) return;
-    unlock();
-    const list = [...voicesAll('it'), ...voicesAll('en')], ok = {};
-    for (let i = 0; i < list.length; i++) { if (onProgress) onProgress(i, list.length); ok[list[i].voiceURI] = await probe(list[i]); }
-    LS.set('vok', ok);
-    return ok;
-  }
+  const voicesFor = lang => { const bad = LS.get('vbad', {}); const all = voicesAll(lang), good = all.filter(v => !bad[v.voiceURI]); return good.length ? good : all; };
   function pickVoice(lang) {
     const vs = voicesFor(lang); if (!vs.length) return null;
     const want = P['voice_' + lang];
-    return vs.find(v => v.voiceURI === want) || vs.find(v => /premium|enhanced|migliorat/i.test(v.name)) || vs.find(v => v.default) || vs.find(v => v.localService) || vs[0];
+    return vs.find(v => v.voiceURI === want) || vs.find(v => /\.compact\./.test(v.voiceURI)) || vs.find(v => v.localService) || vs[0];
   }
   function chunkAt(p) {
     const dd = P.mvOn ? dialogueFor() : null, spk = dd ? dd.spk : null;
@@ -1093,7 +1080,7 @@ const Tts = (() => {
     return { p, e, text, offs };
   }
   function setWord(s, p) { if (s !== session || !R.playing) return; if (p !== R.pos) { R.pos = p; R.wordsRead++; showWord(); } }
-  function speakFrom(p, s) {
+  function speakFrom(p, s, plain) {
     if (s !== session || !R.playing) return;
     if (p >= R.book.words.length) { endOfBook(); return; }
     const ch = chunkAt(p);
@@ -1102,7 +1089,7 @@ const Tts = (() => {
     const u = new SpeechSynthesisUtterance(ch.text);
     const sv = P.mvOn ? voiceForSpeaker(dialogueFor().spk[p], lang) : { voice: pickVoice(lang), pitch: 1 }, v = sv.voice;
     u.pitch = sv.pitch;
-    if (v) { u.voice = v; u.lang = v.lang; } else u.lang = lang === 'en' ? 'en-US' : lang === 'it' ? 'it-IT' : lang;
+    if (v && !plain) { u.voice = v; u.lang = v.lang; } else u.lang = v ? v.lang : lang === 'en' ? 'en-US' : lang === 'it' ? 'it-IT' : lang;
     u.rate = clamp(P.wpm / BASE, 0.5, 2);
     let gotB = false, t0 = 0;
     const idxOf = ci => { let k = 0; while (k + 1 < ch.offs.length && ch.offs[k + 1] <= ci) k++; return k; };
@@ -1136,6 +1123,16 @@ const Tts = (() => {
     u.onerror = e => { if (s !== session) return; if (e.error === 'interrupted' || e.error === 'canceled') return; clearInterval(est); toast('Errore della voce: ' + e.error); pause(); };
     Tts._u = u; // iOS drops events of utterances that get garbage-collected
     ss.speak(u);
+    clearTimeout(wdT);
+    wdT = setTimeout(() => {
+      if (s !== session || t0) return;
+      lastDiag = 'la voce ' + (v && !plain ? '«' + v.name + '» ' : 'di sistema ') + 'non è partita';
+      if (!plain) {
+        if (v) { const b = LS.get('vbad', {}); b[v.voiceURI] = 1; LS.set('vbad', b); toast('La voce «' + v.name + '» non parte: uso la voce di sistema', 3500); }
+        try { ss.cancel(); } catch (e) { }
+        setTimeout(() => speakFrom(p, s, true), 120);
+      } else { toast('La voce non parte. Controlla che la modalità Silenzioso sia spenta e il volume alzato.', 5000); pause(); }
+    }, 2500);
   }
   const busy = () => ss && (ss.speaking || ss.pending);
   // iPad/iPhone: speech is muted by silent mode and needs an audio session started from a tap.
@@ -1149,15 +1146,16 @@ const Tts = (() => {
     return URL.createObjectURL(new Blob([b], { type: 'audio/wav' }));
   }
   function unlock() {
-    try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { }
+    try { if (navigator.audioSession && navigator.audioSession.type !== 'playback') navigator.audioSession.type = 'playback'; } catch (e) { }
     try {
-      if (!silent) { silent = new Audio(silentURL()); silent.loop = true; silent.setAttribute('playsinline', ''); }
-      const pr = silent.play(); if (pr && pr.catch) pr.catch(() => { });
+      if (!silent) { silent = new Audio(silentURL()); silent.setAttribute('playsinline', ''); }
+      silent.currentTime = 0; const pr = silent.play(); if (pr && pr.catch) pr.catch(() => { });
     } catch (e) { }
-    try { if (ss) ss.resume(); } catch (e) { }
+    try { if (ss && ss.paused) ss.resume(); } catch (e) { }
   }
+
   return {
-    voicesFor, voicesAll, pickVoice, unlock, checkVoices,
+    voicesFor, voicesAll, pickVoice, unlock,
     start(p) {
       if (!ss) { toast('Questo browser non ha la lettura ad alta voce'); P.tts = false; save(); updateModeUI(); tick(); return; }
       session++;
@@ -1166,12 +1164,30 @@ const Tts = (() => {
       if (P.wpm > 2 * BASE) hintOnce('La voce arriva al massimo a circa ' + (2 * BASE) + ' parole al minuto.');
       speakFrom(p, session);
     },
-    stop() { session++; clearTimeout(pauseT); clearInterval(est); if (busy()) ss.cancel(); if (silent) try { silent.pause(); } catch (e) { } },
-    test(v, text, pitch) {
-      if (!ss) return; session++; unlock(); if (busy()) ss.cancel();
-      const u = new SpeechSynthesisUtterance(text); u.voice = v; u.lang = v.lang; if (pitch) u.pitch = pitch;
-      u.onend = u.onerror = ev => { if (ev && ev.error && ev.error !== 'interrupted' && ev.error !== 'canceled') toast('Errore della voce: ' + ev.error); };
-      Tts._u = u; ss.speak(u);
+    stop() { session++; clearTimeout(pauseT); clearInterval(est); if (busy()) ss.cancel(); },
+    test(v, text, pitch, plain) {
+      if (!ss) { toast('Questo browser non ha la lettura ad alta voce'); return; }
+      session++; const s0 = session; unlock(); if (busy()) ss.cancel();
+      const u = new SpeechSynthesisUtterance(text); if (v && !plain) u.voice = v; u.lang = v ? v.lang : 'it-IT'; if (pitch) u.pitch = pitch;
+      let started = 0;
+      u.onstart = () => { started = performance.now(); };
+      u.onend = () => { lastDiag = started ? 'ultima prova: partita, durata ' + Math.round(performance.now() - started) + ' ms' : 'ultima prova: finita senza partire'; };
+      u.onerror = ev => { lastDiag = 'ultima prova: errore ' + (ev && ev.error); if (ev && ev.error && ev.error !== 'interrupted' && ev.error !== 'canceled') toast('Errore della voce: ' + ev.error); };
+      Tts._u = u;
+      const go = () => ss.speak(u);
+      go();
+      setTimeout(() => {
+        if (started || s0 !== session) return;
+        lastDiag = 'ultima prova: «' + (v ? v.name : 'sistema') + '» non è partita';
+        if (!plain) { try { ss.cancel(); } catch (e) { } setTimeout(() => this.test(v, text, pitch, true), 150); toast('Non parte: riprovo con la voce di sistema', 2500); }
+        else toast('La voce non parte. Controlla che la modalità Silenzioso sia spenta e il volume alzato.', 5000);
+      }, 2000);
+    },
+    diag() {
+      const all = ss ? ss.getVoices() : [];
+      return ['Lettura ad alta voce: ' + (ss ? 'presente' : 'assente'), 'Voci in totale: ' + all.length + ', di sistema in italiano: ' + voicesAll('it').length + ', in inglese: ' + voicesAll('en').length,
+        'App dalla schermata Home: ' + ((navigator.standalone || matchMedia('(display-mode: standalone)').matches) ? 'sì' : 'no'),
+        'Sessione audio: ' + (navigator.audioSession ? navigator.audioSession.type : 'non disponibile'), 'Sta parlando: ' + (ss && ss.speaking ? 'sì' : 'no') + (ss && ss.paused ? ' (in pausa)' : ''), lastDiag ? 'Ultimo risultato: ' + lastDiag : ''].filter(Boolean).join('\n');
     }
   };
 })();
@@ -1180,26 +1196,22 @@ function hintOnce(m) { if (hinted) return; hinted = true; toast(m, 4000); }
 function voicesSheet() {
   pause();
   const body = el('div');
-  let showAll = false, checking = false;
-  const runCheck = async () => {
-    if (checking) return; checking = true;
-    const st = $('vcheck'); if (st) st.textContent = 'Controllo le voci…';
-    await Tts.checkVoices((k, n) => { const e = $('vcheck'); if (e) e.textContent = 'Controllo le voci… ' + (k + 1) + ' di ' + n; });
-    checking = false; draw();
-  };
+  let showAll = false;
   const draw = () => {
     body.innerHTML = '';
-    const okN = Object.values(LS.get('vok', {})), bad = okN.filter(x => x === false).length;
-    body.append(el('p', { class: 'note', id: 'vcheck', text: okN.length ? (bad ? 'Mostro solo le voci che funzionano su questo dispositivo (' + (bad === 1 ? '1 nascosta perché non scaricata o muta' : bad + ' nascoste perché non scaricate o mute') + ').' : 'Tutte le voci elencate funzionano.') : 'Tocca «Controlla le voci» per tenere solo quelle scaricate che funzionano davvero.' }));
-    body.append(el('div', { class: 'seg' }, el('button', { text: 'Controlla le voci', onclick: runCheck }), el('button', { class: showAll ? 'on' : '', text: showAll ? 'Mostra solo quelle che funzionano' : 'Mostra tutte', onclick: () => { showAll = !showAll; draw(); } })));
+    const diagBox = el('pre', { class: 'note', style: 'white-space:pre-wrap;margin:6px 0' });
+    body.append(el('p', { class: 'note', text: 'Qui ci sono solo le voci di sistema del dispositivo. Se una voce non parte, Parola la nasconde e usa quella di sistema.' }),
+      el('div', { class: 'seg' }, el('button', { text: 'Prova la voce di sistema', onclick: () => Tts.test(null, 'Ciao! Questa è la voce del tuo dispositivo.', 1, true) }),
+        el('button', { text: 'Diagnostica', onclick: () => { diagBox.textContent = Tts.diag(); } }),
+        el('button', { text: 'Rimostra le voci nascoste', onclick: () => { LS.del('vbad'); draw(); } })), diagBox);
     for (const [lang, title, sample] of [['it', 'Italiano', 'Ciao! Questa è la voce che leggerà i tuoi libri.'], ['en', 'Inglese', 'Hello! This is the voice that will read your books.']]) {
       body.append(el('h4', { text: title }));
-      const okMap = LS.get('vok', {}), vs = showAll ? Tts.voicesAll(lang) : Tts.voicesFor(lang), cur = Tts.pickVoice(lang);
+      const okMap = LS.get('vbad', {}), vs = Tts.voicesFor(lang), cur = Tts.pickVoice(lang);
       if (!vs.length) body.append(el('p', { class: 'note', text: 'Nessuna voce in ' + title.toLowerCase() + ' su questo dispositivo.' }));
       for (const v of vs) {
         const using = cur && cur.voiceURI === v.voiceURI;
         body.append(el('div', { class: 'vrow' },
-          el('span', { class: 'n' }, v.name, el('span', { class: 'sub dim', style: 'display:block;font-size:13px', text: v.lang + (v.localService === false ? ' · online' : '') + (okMap[v.voiceURI] === false ? ' · non funziona' : '') })),
+          el('span', { class: 'n' }, v.name, el('span', { class: 'sub dim', style: 'display:block;font-size:13px', text: v.lang + (v.localService === false ? ' · online' : '') + '' })),
           el('button', { text: 'Prova', onclick: () => Tts.test(v, sample) }),
           el('button', { class: using ? 'on' : '', text: using ? 'In uso' : 'Usa questa', onclick: () => { P['voice_' + lang] = v.voiceURI; save(); draw(); } })));
       }
@@ -1221,7 +1233,6 @@ function voicesSheet() {
   draw();
   if (window.speechSynthesis) speechSynthesis.onvoiceschanged = draw;
   sheet('Voci', body, [{ t: 'Fatto' }]);
-  if (window.speechSynthesis && !Object.keys(LS.get('vok', {})).length) runCheck();
 }
 
 
