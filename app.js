@@ -5,7 +5,7 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const nf = n => Math.round(n).toLocaleString('it-IT');
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const VERSION = '1.7';
+const VERSION = '1.8';
 
 /* ---------- storage ---------- */
 const mem = {};
@@ -1049,9 +1049,8 @@ const Tts = (() => {
   const isApple = () => (ss ? ss.getVoices() : []).some(v => /^com\.apple\./.test(v.voiceURI));
   const voicesAll = lang => {
     const all = (ss ? ss.getVoices() : []).filter(v => v.lang.toLowerCase().replace('_', '-').startsWith(lang));
-    const sys = isApple() ? all.filter(v => /^com\.apple\.voice\./.test(v.voiceURI)) : all;
     const seen = new Set();
-    return (sys.length ? sys : all).filter(v => { const k = v.name + '|' + v.lang; if (seen.has(k)) return false; seen.add(k); return true; });
+    return all.filter(v => { const k = v.voiceURI + '|' + v.name + '|' + v.lang; if (seen.has(k)) return false; seen.add(k); return true; });
   };
   // voices that a check found silent (on iPad: listed but not downloaded) are left out
   const voicesFor = lang => { const bad = LS.get('vbad', {}); const all = voicesAll(lang), good = all.filter(v => !bad[v.voiceURI]); return good.length ? good : all; };
@@ -1200,7 +1199,7 @@ function voicesSheet() {
   const draw = () => {
     body.innerHTML = '';
     const diagBox = el('pre', { class: 'note', style: 'white-space:pre-wrap;margin:6px 0' });
-    body.append(el('p', { class: 'note', text: 'Qui ci sono solo le voci di sistema del dispositivo. Se una voce non parte, Parola la nasconde e usa quella di sistema.' }),
+    body.append(el('p', { class: 'note', text: 'Se il dispositivo è in modalità Silenzioso la voce non si sente. Se una voce non parte, Parola la nasconde e usa quella di sistema.' }),
       el('div', { class: 'seg' }, el('button', { text: 'Prova la voce di sistema', onclick: () => Tts.test(null, 'Ciao! Questa è la voce del tuo dispositivo.', 1, true) }),
         el('button', { text: 'Diagnostica', onclick: () => { diagBox.textContent = Tts.diag(); } }),
         el('button', { text: 'Rimostra le voci nascoste', onclick: () => { LS.del('vbad'); draw(); } })), diagBox);
