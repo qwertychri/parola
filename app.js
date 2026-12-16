@@ -955,19 +955,45 @@ const Tts = (() => {
       pauseT = setTimeout(() => speakFrom(ch.e, s), gap);
     };
     u.onerror = e => { if (s !== session) return; if (e.error === 'interrupted' || e.error === 'canceled') return; clearInterval(est); toast('Errore della voce: ' + e.error); pause(); };
+    Tts._u = u; // iOS drops events of utterances that get garbage-collected
     ss.speak(u);
   }
+  const busy = () => ss && (ss.speaking || ss.pending);
+  // iPad/iPhone: speech is muted by silent mode and needs an audio session started from a tap.
+  // Playing a silent sound in the same tap switches the page to "playback" like a video does.
+  let silent = null;
+  function silentURL() {
+    const n = 8000, b = new Uint8Array(44 + n), v = new DataView(b.buffer), w = (o, t) => { for (let i = 0; i < t.length; i++) b[o + i] = t.charCodeAt(i); };
+    w(0, 'RIFF'); v.setUint32(4, 36 + n, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, 8000, true); v.setUint32(28, 8000, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true); w(36, 'data'); v.setUint32(40, n, true);
+    b.fill(128, 44);
+    return URL.createObjectURL(new Blob([b], { type: 'audio/wav' }));
+  }
+  function unlock() {
+    try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { }
+    try {
+      if (!silent) { silent = new Audio(silentURL()); silent.loop = true; silent.setAttribute('playsinline', ''); }
+      const pr = silent.play(); if (pr && pr.catch) pr.catch(() => { });
+    } catch (e) { }
+    try { if (ss) ss.resume(); } catch (e) { }
+  }
   return {
-    voicesFor, pickVoice,
+    voicesFor, pickVoice, unlock,
     start(p) {
       if (!ss) { toast('Questo browser non ha la lettura ad alta voce'); P.tts = false; save(); updateModeUI(); tick(); return; }
       session++;
-      ss.cancel();
+      unlock();
+      if (busy()) ss.cancel();
       if (P.wpm > 2 * BASE) hintOnce('La voce arriva al massimo a circa ' + (2 * BASE) + ' parole al minuto.');
       speakFrom(p, session);
     },
-    stop() { session++; clearTimeout(pauseT); clearInterval(est); if (ss) ss.cancel(); },
-    test(v, text) { if (!ss) return; session++; ss.cancel(); const u = new SpeechSynthesisUtterance(text); u.voice = v; u.lang = v.lang; ss.speak(u); }
+    stop() { session++; clearTimeout(pauseT); clearInterval(est); if (busy()) ss.cancel(); if (silent) try { silent.pause(); } catch (e) { } },
+    test(v, text) {
+      if (!ss) return; session++; unlock(); if (busy()) ss.cancel();
+      const u = new SpeechSynthesisUtterance(text); u.voice = v; u.lang = v.lang;
+      u.onend = u.onerror = ev => { if (ev && ev.error && ev.error !== 'interrupted' && ev.error !== 'canceled') toast('Errore della voce: ' + ev.error); };
+      Tts._u = u; ss.speak(u);
+    }
   };
 })();
 let hinted = false;
