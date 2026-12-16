@@ -5,7 +5,7 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const nf = n => Math.round(n).toLocaleString('it-IT');
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const VERSION = '1.1';
+const VERSION = '1.2';
 
 /* ---------- storage ---------- */
 const mem = {};
@@ -373,7 +373,8 @@ function pivotIndex(w) {
 }
 function drawWord() {
   if (!R.book) return;
-  const dpr = window.devicePixelRatio || 1, w = W.clientWidth || window.innerWidth, size = P.size, h = Math.round(size * 2.2);
+  const w = W.clientWidth || window.innerWidth, size = P.size, h = Math.round(size * 2.2);
+  const dpr = Math.max(0.25, Math.min(window.devicePixelRatio || 1, Math.sqrt(16e6 / Math.max(1, w * h))));
   if (W.width !== Math.round(w * dpr) || W.height !== Math.round(h * dpr)) { W.width = Math.round(w * dpr); W.height = Math.round(h * dpr); W.style.height = h + 'px'; }
   const c = wctx; c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, w, h);
   const margin = w * 0.04, px = w * 0.40, cy = h / 2;
@@ -603,7 +604,7 @@ function closeFull() { $('full').hidden = true; if (R.fullWasPlaying) play(); }
 }
 
 /* surrounding text */
-const ctxVisible = () => !!R.book && (!R.playing || P.textMode);
+const ctxVisible = () => !!R.book && (!R.playing || P.textMode || !!L.editing);
 function updateModeUI() {
   const r = $('reader');
   r.classList.toggle('reader-ctx', ctxVisible());
@@ -636,7 +637,7 @@ function renderCtx(force) {
   if (R.curSpan && R.curSpan !== s) R.curSpan.classList.remove('cur');
   if (s) {
     s.classList.add('cur'); R.curSpan = s;
-    const top = s.offsetTop - box.offsetTop, h = box.clientHeight;
+    const top = s.offsetTop - (s.offsetParent === box ? 0 : box.offsetTop), h = box.clientHeight;
     if (top < box.scrollTop + h * 0.15 || top > box.scrollTop + h * 0.7) box.scrollTop = top - h * 0.35;
   }
 }
@@ -664,7 +665,7 @@ $('ctx').addEventListener('click', e => {
     pts.set(e.pointerId, [e.clientX, e.clientY]);
     if (pinch && pts.size === 2) {
       const [a, b] = [...pts.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
-      P.size = Math.round(clamp(pinch.s * d / pinch.d, 16, 140)); drawWord();
+      { const o = P.size; P.size = Math.round(clamp(pinch.s * d / pinch.d, 10, MAXW)); keepWordCentre(o); } applyLayout();
     } else if (st && Math.abs(e.clientX - st.x) + Math.abs(e.clientY - st.y) > 12) clearTimeout(lp);
   });
   const end = e => {
@@ -789,19 +790,20 @@ function aaSheet() {
   pause();
   const body = el('div', null,
     el('h4', { text: 'Testo intorno' }),
-    slider('Dimensione', 12, 40, 1, P.ctxSize, v => v + ' px', v => { P.ctxSize = v; save(); applyTheme(); renderCtx(); }),
+    slider('Dimensione', 12, 120, 1, Math.min(P.ctxSize, 120), v => v + ' px', v => { P.ctxSize = v; save(); applyTheme(); renderCtx(); }),
     slider('Interlinea', 1, 2, 0.05, P.ctxLh, v => v.toFixed(2).replace('.', ','), v => { P.ctxLh = v; save(); applyTheme(); }),
     slider('Margini', 0, 120, 4, P.ctxMar, v => v + ' px', v => { P.ctxMar = v; save(); applyTheme(); }),
     seg('Allineamento', ['A sinistra', 'Giustificato'], P.ctxJust ? 1 : 0, i => { P.ctxJust = i === 1; save(); applyTheme(); }),
     seg('Carattere', fonts, P.ctxFont, i => { P.ctxFont = i; save(); applyTheme(); }),
     el('h4', { text: 'Parola' }),
-    slider('Dimensione', 16, 140, 1, P.size, v => v + ' px', v => { P.size = v; save(); drawWord(); }),
+    slider('Dimensione', 16, 400, 1, Math.min(P.size, 400), v => v + ' px', v => { P.size = v; save(); drawWord(); applyLayout(); }),
+    el('p', { class: 'note', text: 'Per andare oltre 400 allarga due dita sulla parola, usa + sulla tastiera o «Disponi».' }),
     seg('Carattere', fonts, P.wordFont, i => { P.wordFont = i; save(); document.fonts.load('40px ' + FACES[i][1].split(',')[0]).catch(() => { }).then(drawWord); }));
   sheet('Testo e carattere', body, [{ t: 'Fatto' }], { clear: true });
 }
 function chooseSizeFirst() {
   const body = el('div', null, el('p', { text: 'Scegli quanto grande vuoi la parola. Puoi cambiarla quando vuoi da Aa o allargando due dita sulla parola.' }),
-    slider('Dimensione della parola', 16, 140, 1, P.size, v => v + ' px', v => { P.size = v; drawWord(); }));
+    slider('Dimensione della parola', 16, 400, 1, Math.min(P.size, 400), v => v + ' px', v => { P.size = v; drawWord(); }));
   sheet('Dimensione della parola', body, [{ t: 'Va bene', pri: true }], { clear: true, onClose: () => { P.sizeChosen = true; save(); } });
 }
 function colorsSheet() {
@@ -965,6 +967,168 @@ function voicesSheet() {
   sheet('Voci', body, [{ t: 'Fatto' }]);
 }
 
+
+/* ---------- free layout ("Disponi"): move and resize the word and the text like desktop icons ---------- */
+const MAXW = 3000, MAXC = 600;
+const L = { editing: false, sel: 'word', guides: [] };
+const stage = $('stage');
+function stageRect() { return stage.getBoundingClientRect(); }
+function applyLayout() {
+  const r = $('reader'), lay = P.lay;
+  r.classList.toggle('free', !!lay);
+  const wb = $('wordBox'), cx = $('ctx');
+  if (!lay) { for (const e of [wb, cx]) e.style.left = e.style.top = e.style.width = e.style.height = ''; }
+  else {
+    wb.style.left = lay.word.x * 100 + '%'; wb.style.top = lay.word.y * 100 + '%'; wb.style.width = lay.word.w * 100 + '%'; wb.style.height = '';
+    cx.style.left = lay.ctx.x * 100 + '%'; cx.style.top = lay.ctx.y * 100 + '%'; cx.style.width = lay.ctx.w * 100 + '%'; cx.style.height = lay.ctx.h * 100 + '%';
+  }
+  if (R.book) drawWord();
+  if (L.editing) drawFrames();
+}
+function captureLayout() {
+  const sr = stageRect(), rel = el => { const b = el.getBoundingClientRect(); return { x: (b.left - sr.left) / sr.width, y: (b.top - sr.top) / sr.height, w: b.width / sr.width, h: b.height / sr.height }; };
+  const w = rel($('wordBox')), c = rel($('ctx'));
+  if (c.h < 0.05) { c.y = Math.min(0.9, w.y + w.h + 0.02); c.h = Math.max(0.1, 1 - c.y - 0.02); }
+  if (w.w > 0.85) { w.x += (w.w - 0.8) / 2; w.w = 0.8; }
+  return { word: { x: w.x, y: w.y, w: w.w }, ctx: c };
+}
+function toggleEdit() { if (L.editing) endEdit(); else startEdit(); }
+function startEdit() {
+  if (!R.book) return;
+  pause();
+  L.editing = true;
+  $('reader').classList.add('editing');
+  updateModeUI();
+  if (!P.lay) { P.lay = captureLayout(); save(); }
+  applyLayout();
+  $('editBar').hidden = false;
+  $('rLayout').classList.add('on');
+  drawFrames();
+}
+function endEdit() {
+  L.editing = false;
+  $('reader').classList.remove('editing');
+  $('frames').innerHTML = ''; $('editBar').hidden = true; $('rLayout').classList.remove('on');
+  clearGuides(); save(); updateModeUI(); showWord();
+}
+function drawFrames() {
+  const fr = $('frames'); fr.innerHTML = '';
+  for (const [key, node, label] of [['ctx', $('ctx'), 'Testo'], ['word', $('wordBox'), 'Parola']]) {
+    const f = el('div', { class: 'frame' + (L.sel === key ? ' sel' : ''), 'data-k': key }, el('b', { text: label }), ...['nw', 'ne', 'sw', 'se'].map(c => el('i', { class: c, 'data-c': c })));
+    const sr = stageRect(), b = node.getBoundingClientRect();
+    Object.assign(f.style, { left: (b.left - sr.left) + 'px', top: (b.top - sr.top) + 'px', width: b.width + 'px', height: b.height + 'px' });
+    fr.append(f);
+  }
+}
+function clearGuides() { for (const g of L.guides) g.remove(); L.guides = []; }
+function showGuides(xs, ys) {
+  clearGuides();
+  for (const x of xs) { const g = el('div', { class: 'guide v', style: 'left:' + (x * 100) + '%' }); stage.append(g); L.guides.push(g); }
+  for (const y of ys) { const g = el('div', { class: 'guide h', style: 'top:' + (y * 100) + '%' }); stage.append(g); L.guides.push(g); }
+}
+/* box of an item in stage fractions */
+function boxOf(k) {
+  const sr = stageRect();
+  if (k === 'word') { const w = P.lay.word; return { x: w.x, y: w.y, w: w.w, h: P.size * 2.2 / sr.height }; }
+  return Object.assign({}, P.lay.ctx);
+}
+function setBox(k, b) {
+  b.x = clamp(b.x, 0.08 - b.w, 0.92); b.y = clamp(b.y, 0.04 - b.h, 0.96);
+  if (k === 'word') { P.lay.word = { x: b.x, y: b.y, w: Math.max(0.05, b.w) }; }
+  else P.lay.ctx = { x: b.x, y: b.y, w: Math.max(0.05, b.w), h: Math.max(0.04, b.h) };
+  applyLayout();
+}
+/* snap a moving box to the stage edges/centre and to the other box */
+function snap(k, b) {
+  const sr = stageRect(), tx = 8 / sr.width, ty = 8 / sr.height, o = boxOf(k === 'word' ? 'ctx' : 'word');
+  const xs = [0, 0.5, 1, o.x, o.x + o.w, o.x + o.w / 2], ys = [0, 0.5, 1, o.y, o.y + o.h, o.y + o.h / 2];
+  const gx = [], gy = [];
+  const tryAxis = (pos, size, targets, tol, out) => {
+    for (const [edge, off] of [[pos, 0], [pos + size / 2, size / 2], [pos + size, size]]) for (const t of targets) if (Math.abs(edge - t) < tol) { out.push(t); return t - off; }
+    return pos;
+  };
+  b.x = tryAxis(b.x, b.w, xs, tx, gx); b.y = tryAxis(b.y, b.h, ys, ty, gy);
+  showGuides(gx, gy);
+  return b;
+}
+{
+  const fr = $('frames'); let drag = null;
+  fr.addEventListener('pointerdown', e => {
+    const f = e.target.closest('.frame'); if (!f) return;
+    e.preventDefault();
+    const k = f.dataset.k; L.sel = k;
+    for (const x of fr.children) x.classList.toggle('sel', x === f);
+    const corner = e.target.dataset.c || null;
+    fr.setPointerCapture(e.pointerId);
+    drag = { k, corner, x0: e.clientX, y0: e.clientY, b: boxOf(k), size: P.size, sr: stageRect() };
+  });
+  fr.addEventListener('pointermove', e => {
+    if (!drag) return;
+    const sr = drag.sr, dx = (e.clientX - drag.x0) / sr.width, dy = (e.clientY - drag.y0) / sr.height;
+    const b = Object.assign({}, drag.b);
+    if (!drag.corner) { b.x += dx; b.y += dy; setBox(drag.k, snap(drag.k, b)); return; }
+    const c = drag.corner;
+    if (c.includes('e')) b.w = drag.b.w + dx; else { b.w = drag.b.w - dx; b.x = drag.b.x + dx; }
+    if (c.includes('s')) b.h = drag.b.h + dy; else { b.h = drag.b.h - dy; b.y = drag.b.y + dy; }
+    if (drag.k === 'word') {
+      // the corner scales the word, like resizing an icon: height follows the size
+      const ns = clamp(drag.size * Math.max(0.02, b.h) / drag.b.h, 10, MAXW);
+      P.size = Math.round(ns);
+      const nh = P.size * 2.2 / sr.height;
+      if (!c.includes('s')) b.y = drag.b.y + drag.b.h - nh;
+    }
+    setBox(drag.k, b);
+  });
+  const up = () => { if (drag) { drag = null; clearGuides(); save(); drawFrames(); } };
+  fr.addEventListener('pointerup', up); fr.addEventListener('pointercancel', up);
+  fr.addEventListener('wheel', e => {
+    const f = e.target.closest('.frame'); if (!f) return;
+    e.preventDefault(); L.sel = f.dataset.k; resizeSel(L.sel, e.deltaY < 0 ? 1 : -1);
+  }, { passive: false });
+  // two fingers on the text while arranging = text size
+  const pts = new Map(); let pin = null;
+  fr.addEventListener('touchstart', e => { if (e.touches.length === 2) { const f = e.target.closest('.frame'); if (!f) return; drag = null; const [a, b] = e.touches; pin = { k: f.dataset.k, d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) || 1, s: f.dataset.k === 'word' ? P.size : P.ctxSize }; } }, { passive: true });
+  fr.addEventListener('touchmove', e => { if (pin && e.touches.length === 2) { const [a, b] = e.touches, d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY); if (pin.k === 'word') { const o = P.size; P.size = Math.round(clamp(pin.s * d / pin.d, 10, MAXW)); keepWordCentre(o); } else P.ctxSize = Math.round(clamp(pin.s * d / pin.d, 8, MAXC)); applyTheme(); applyLayout(); } }, { passive: true });
+  fr.addEventListener('touchend', () => { if (pin) { pin = null; save(); } });
+}
+/* + / − : word = word size; text = text size */
+function keepWordCentre(old) {
+  if (!P.lay) return;
+  const sh = stageRect().height || 1;
+  P.lay.word.y -= (P.size - old) * 1.1 / sh;
+}
+function resizeSel(which, dir) {
+  const k = L.editing ? L.sel : 'word';
+  if (k === 'word') { const o = P.size; P.size = Math.round(clamp(P.size * (dir > 0 ? 1.1 : 1 / 1.1), 10, MAXW)); keepWordCentre(o); }
+  else P.ctxSize = Math.round(clamp(P.ctxSize * (dir > 0 ? 1.1 : 1 / 1.1), 8, MAXC));
+  save(); applyTheme(); applyLayout();
+  toast(k === 'word' ? 'Parola: ' + P.size + ' px' : 'Testo: ' + P.ctxSize + ' px', 900);
+}
+function editKey(e) {
+  const k = L.sel;
+  if (e.key === 'Escape' || e.key === 'Enter' || e.key === 'd' || e.key === 'D') { e.preventDefault(); endEdit(); return true; }
+  if (e.key === 'Tab') { e.preventDefault(); L.sel = k === 'word' ? 'ctx' : 'word'; drawFrames(); return true; }
+  if (e.key === '+' || e.key === '=') { e.preventDefault(); resizeSel(k, 1); return true; }
+  if (e.key === '-') { e.preventDefault(); resizeSel(k, -1); return true; }
+  const dirs = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+  if (!dirs) return false;
+  e.preventDefault();
+  const st = e.shiftKey ? 0.05 : 0.01, b = boxOf(k);
+  if (e.altKey) {
+    if (k === 'word') { if (dirs[0]) b.w += dirs[0] * st; if (dirs[1]) { P.size = Math.round(clamp(P.size * (dirs[1] < 0 ? 1.1 : 1 / 1.1), 10, MAXW)); save(); } }
+    else { b.w += dirs[0] * st; b.h += dirs[1] * st; }
+  } else { b.x += dirs[0] * st; b.y += dirs[1] * st; }
+  setBox(k, b); save();
+  return true;
+}
+$('rLayout').onclick = toggleEdit;
+$('eDone').onclick = endEdit;
+$('eBigger').onclick = () => resizeSel(L.sel, 1);
+$('eSmaller').onclick = () => resizeSel(L.sel, -1);
+$('eReset').onclick = () => { P.lay = null; P.size = DEF.size; P.ctxSize = DEF.ctxSize; save(); applyTheme(); applyLayout(); updateModeUI(); P.lay = captureLayout(); applyLayout(); };
+if (matchMedia('(hover: hover) and (pointer: fine)').matches) $('editTip').textContent = 'Trascina per spostare · angoli o rotellina per ingrandire · frecce per spostare · Tab cambia';
+window.addEventListener('resize', () => { if (L.editing) setTimeout(drawFrames, 120); });
+
 /* wiring */
 $('bImport').onclick = () => $('file').click();
 $('file').onchange = e => { importFiles(e.target.files); e.target.value = ''; };
@@ -1013,6 +1177,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && sheets.length) { sheets[sheets.length - 1](); return; }
   const ae = document.activeElement;
   if (!R.book || sheets.length || (ae && /INPUT|TEXTAREA|SELECT/.test(ae.tagName) && ae.type !== 'range')) return;
+  if (L.editing && editKey(e)) return;
   if (!$('full').hidden) { if (e.key === 'Escape') closeFull(); return; }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
@@ -1021,12 +1186,12 @@ document.addEventListener('keydown', e => {
     ArrowUp: () => setWpm(P.wpm + (e.shiftKey ? 50 : 10)), ArrowDown: () => setWpm(P.wpm - (e.shiftKey ? 50 : 10)),
     PageUp: () => jump(-100), PageDown: () => jump(100), Home: sentenceStart, Backspace: sentenceStart,
     c: tocSheet, f: searchSheet, '/': searchSheet, b: marksSheet, m: () => { pause(); addBookmark(); }, t: () => $('rText').click(), v: () => $('rTts').click(),
-    a: aaSheet, s: settingsSheet, '?': keysSheet, Escape: closeBook, '+': () => { P.size = clamp(P.size + 4, 16, 140); save(); drawWord(); }, '-': () => { P.size = clamp(P.size - 4, 16, 140); save(); drawWord(); }
+    a: aaSheet, s: settingsSheet, '?': keysSheet, Escape: closeBook, '+': () => resizeSel('w', 1), '=': () => resizeSel('w', 1), '-': () => resizeSel('w', -1), d: toggleEdit
   };
   if (acts[k]) { e.preventDefault(); acts[k](); }
 });
 const KEYS = [['Spazio', 'Avvia / pausa'], ['← →', 'Una parola indietro / avanti'], ['Maiusc + ← →', '10 parole indietro / avanti'], ['Pag ↑ / Pag ↓', '100 parole indietro / avanti'],
-  ['Home o ⌫', 'Inizio della frase'], ['↑ ↓', 'Velocità ±10 (con Maiusc ±50)'], ['+ −', 'Parola più grande / più piccola'], ['C', 'Capitoli e Vai a %'], ['F o /', 'Cerca nel libro'],
+  ['Home o ⌫', 'Inizio della frase'], ['↑ ↓', 'Velocità ±10 (con Maiusc ±50)'], ['+ −', 'Parola più grande / più piccola'], ['D', 'Disponi: sposta e ingrandisci parola e testo'], ['In «Disponi»: frecce', 'Sposta (Maiusc: di più) · Tab cambia parola/testo'], ['In «Disponi»: Alt + frecce', 'Allarga / stringi il riquadro'], ['In «Disponi»: + −', 'Ingrandisci / rimpicciolisci'], ['C', 'Capitoli e Vai a %'], ['F o /', 'Cerca nel libro'],
   ['B', 'Segnalibri'], ['M', 'Nuovo segnalibro qui'], ['T', 'Testo intorno sempre visibile'], ['V', 'Voce sì / no'], ['A', 'Testo e carattere'], ['S', 'Impostazioni'], ['Esc', 'Torna alla libreria'], ['?', 'Questa lista']];
 function keysSheet() {
   sheet('Tasti rapidi', el('div', { class: 'list' }, KEYS.map(([k, d]) => el('div', { class: 'row' }, el('kbd', { text: k }), el('span', { text: d })))),
@@ -1058,6 +1223,7 @@ let rsT = 0;
 window.addEventListener('resize', () => { clearTimeout(rsT); rsT = setTimeout(() => { if (R.book) { drawWord(); if (ctxVisible()) renderCtx(true); } }, 80); });
 
 applyTheme();
+applyLayout();
 updateModeUI();
 loadLibrary();
 if (document.fonts) document.fonts.load('40px Atkinson').then(() => { if (R.book) drawWord(); }).catch(() => { });

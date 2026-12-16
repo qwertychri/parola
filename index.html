@@ -58,6 +58,7 @@
     <button class="ib" id="rText" aria-label="Testo intorno sempre visibile" title="Testo intorno sempre visibile"><svg viewBox="0 0 24 24"><path d="M10 4v16M16 4v16M18 4H9a4 4 0 0 0 0 8h1"/></svg></button>
     <button class="ib" id="rAa" aria-label="Testo e carattere" title="Testo e carattere"><svg viewBox="0 0 24 24"><path d="M3 19l5-14 5 14M5 14h6"/><path d="M15 12.5a3 3 0 0 1 6 0V19M21 15.5h-3.5a2 2 0 0 0 0 4H21"/></svg></button>
     <button class="ib" id="rTts" aria-label="Lettura ad alta voce" title="Lettura ad alta voce"><svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z"/><path id="ttsWave" d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/><path id="ttsOff" d="M16 9l5 6M21 9l-5 6"/></svg></button>
+    <button class="ib" id="rLayout" aria-label="Disponi parola e testo" title="Disponi parola e testo (D)"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="11" height="6" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M18 3v8M14 7h8"/></svg></button>
     <button class="ib desk" id="rKeys" aria-label="Tasti rapidi" title="Tasti rapidi (?)"><svg viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h1M10 10h1M14 10h1M18 10h0M7 14h10"/></svg></button>
     <button class="ib" id="rSet" aria-label="Impostazioni" title="Impostazioni"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg></button>
   </header>
@@ -66,11 +67,19 @@
     <button id="mClose" class="ib round" aria-label="Chiudi immagine"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     <button id="mZoom" class="ib round" aria-label="Schermo intero"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
   </div>
-  <div id="spacerTop" class="spacer"></div>
-  <div id="wordBox" class="wordbox"><canvas id="word"></canvas></div>
-  <div id="hint" class="hint dim"></div>
-  <div id="ctx" class="ctx"></div>
-  <div id="spacerBot" class="spacer"></div>
+  <div id="stage" class="stage">
+    <div id="spacerTop" class="spacer"></div>
+    <div id="wordBox" class="wordbox"><canvas id="word"></canvas></div>
+    <div id="hint" class="hint dim"></div>
+    <div id="ctx" class="ctx"></div>
+    <div id="spacerBot" class="spacer"></div>
+    <div id="frames"></div>
+    <div id="editBar" class="editbar" hidden>
+      <span id="editTip">Trascina per spostare · tira gli angoli per ingrandire</span>
+      <button id="eSmaller" aria-label="Più piccolo">−</button><button id="eBigger" aria-label="Più grande">+</button>
+      <button id="eReset">Ripristina</button><button id="eDone" class="pri">Fine</button>
+    </div>
+  </div>
   <footer class="rbot" id="rbot">
     <div class="bar">
       <span id="pPct" class="dim"></span>
