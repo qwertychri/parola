@@ -5,7 +5,7 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const nf = n => Math.round(n).toLocaleString('it-IT');
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const VERSION = '1.4';
+const VERSION = '1.5';
 
 /* ---------- storage ---------- */
 const mem = {};
@@ -49,7 +49,7 @@ const dbDelPrefix = (s, p) => idb(s, 'readwrite', st => st.delete(IDBKeyRange.bo
 
 /* ---------- prefs ---------- */
 const DEF = { wpm: 300, size: 56, wordFont: 0, ctxFont: 1, ctxSize: 20, ctxLh: 1.5, ctxMar: 24, ctxJust: false, bg: 0, accent: 0, pause: 3, smart: true, ramp: true, pivot: true,
-  imgSec: 6, imgPause: false, hideBtn: false, resumeBack: 5, textMode: false, tts: false, ttsLang: 'auto', voice_it: '', voice_en: '', sizeChosen: false, fitLong: false, mailTo: '' };
+  imgSec: 6, imgPause: false, hideBtn: false, resumeBack: 5, textMode: false, tts: false, ttsLang: 'auto', voice_it: '', voice_en: '', sizeChosen: false, fitLong: false, mvOn: false, mvChars: false, mailTo: '' };
 const P = Object.assign({}, DEF, LS.get('prefs', {}));
 const save = () => LS.set('prefs', P);
 
@@ -886,6 +886,158 @@ function settingsSheet() {
   sheet('Impostazioni', body, [{ t: 'Fatto' }]);
 }
 
+/* ---------- multiple voices (beta): narrator, dialogue, male/female, one voice per character ---------- */
+const Dlg = (() => {
+  const VERBS = new Set(('disse dice dicendo rispose risponde chiese chiede domandò domanda esclamò esclama gridò grida urlò mormorò sussurrò replicò aggiunse continuò fece ' +
+    'osservò spiegò ribatté ripeté sospirò concluse insistette intervenne riprese ' +
+    'said says asked asks replied answered cried shouted whispered muttered exclaimed added continued called yelled murmured observed returned remarked inquired demanded sighed').split(' '));
+  const PRO_M = new Set(['lui', 'egli', 'he']), PRO_F = new Set(['lei', 'ella', 'she']);
+  const T_M = /^(mr|signor|sig|don|padre|fra|sir|lord|captain|capitano|dottor|conte|zio|uncle)\.?$/i, T_F = /^(mrs|miss|ms|signora|signorina|donna|madame|lady|suor|contessa|zia|aunt)\.?$/i;
+  const NOT_NAME = new Set('Il La Lo Le Gli I Un Una E Ma Poi Allora Quando Mentre Se Che Non Sì No The A An He She It They Then And But When While If I We You Oh Ah Eh'.split(' '));
+  const IT_M_A = new Set(['andrea', 'luca', 'nicola', 'mattia', 'elia', 'enea', 'tobia', 'battista', 'joshua', 'noah']);
+  const EN_M = new Set(['charlie', 'archie', 'freddie', 'joshua', 'luca', 'jamie', 'eddie', 'ronnie', 'willie', 'jimmie']);
+  const clean = w => (w || '').replace(/^[^\p{L}]+|[^\p{L}.]+$/gu, '');
+  const OPEN = { '«': '»', '“': '”', '"': '"', '‘': '’', '„': '“' };
+  function guessGender(name, title, lang) {
+    if (title && T_M.test(title)) return 'm';
+    if (title && T_F.test(title)) return 'f';
+    const n = name.toLowerCase().split(' ').pop();
+    if (lang === 'en') return EN_M.has(n) ? 'm' : /(a|ine|elle|ette|een|ie)$/.test(n) ? 'f' : 'm';
+    return IT_M_A.has(n) ? 'm' : /a$/.test(n) ? 'f' : 'm';
+  }
+  function analyze(B, lang, over) {
+    const w = B.words, n = w.length, spk = new Int16Array(n).fill(-1), isP = i => B.flags[i] & 1;
+    let inQ = false, close = '', dash = false;
+    for (let i = 0; i < n; i++) {
+      const x = w[i];
+      if (isP(i)) { inQ = false; dash = false; close = ''; }
+      const f = x[0];
+      if (f === '—' || f === '–' || (f === '-' && x.length <= 2)) {
+        if (isP(i)) { inQ = true; dash = true; } else if (dash) inQ = !inQ;
+      } else if (!inQ && OPEN[f]) { inQ = true; close = OPEN[f]; dash = false; }
+      else if (!inQ) { const m = x.match(/^[—–\-(]+([«“"‘„])/); if (m) { inQ = true; close = OPEN[m[1]]; dash = false; } }
+      if (inQ) spk[i] = 0;
+      if (inQ && !dash && close) { const t = x.replace(/[.,;:!?…)\]]+$/, ''); if (t.length > (OPEN[f] ? 1 : 0) && t.endsWith(close)) { inQ = false; close = ''; } }
+    }
+    // dialogue units: a run of dialogue words inside one paragraph (narration pieces in between join them)
+    const chars = [], byName = new Map(), units = [];
+    let i = 0;
+    while (i < n) {
+      if (spk[i] !== 0) { i++; continue; }
+      let pa = i; while (pa > 0 && !isP(pa)) pa--;
+      let pe = i + 1; while (pe < n && !isP(pe)) pe++;
+      units.push({ a: i, pa, pe });
+      i = pe;
+    }
+    const lastOf = { m: -1, f: -1 };
+    const charId = (name, title) => {
+      const key = name.split(' ').filter(p => !T_M.test(p) && !T_F.test(p)).join(' ').toLowerCase() || name.toLowerCase();
+      if (!byName.has(key)) {
+        const o = over && over[name];
+        const g = o && o.g ? o.g : guessGender(name, title, lang);
+        byName.set(key, chars.length); chars.push({ name, g, n: 0 });
+      }
+      return byName.get(key);
+    };
+    const find = (from, to) => {
+      for (let k = from; k < to; k++) {
+        if (spk[k] === 0) continue;
+        if (!VERBS.has(clean(w[k]).toLowerCase())) continue;
+        for (let [d, j] of [[1, k + 1], [-1, k - 1]]) {
+          if (j < from || j >= to || spk[j] === 0) continue;
+          let c = clean(w[j]).split(/[—–’'-]/)[0], lc = c.toLowerCase();
+          if (d > 0 && /^(old|young|little|poor|il|la|lo|l|the|vecchio|vecchia|giovane|povero|povera)$/.test(lc) && j + 1 < to && spk[j + 1] !== 0) { j++; c = clean(w[j]).split(/[—–’'-]/)[0]; lc = c.toLowerCase(); }
+          if (c.length < 2 || c === c.toUpperCase()) { if (!PRO_M.has(lc) && !PRO_F.has(lc)) continue; }
+          if (PRO_M.has(lc)) return { g: 'm' };
+          if (PRO_F.has(lc)) return { g: 'f' };
+          if (/^\p{Lu}/u.test(c) && !NOT_NAME.has(c)) {
+            let title = '', name = c.replace(/\.$/, '');
+            if (T_M.test(c) || T_F.test(c)) { title = c; const nx = clean(w[j + d]); if (!nx || !/^\p{Lu}/u.test(nx)) continue; name = c + ' ' + nx.replace(/\.$/, ''); if (d < 0) name = nx + ' ' + c; }
+            else if (d > 0 && j + 1 < to && /^\p{Lu}/u.test(clean(w[j + 1])) && !NOT_NAME.has(clean(w[j + 1])) && !/[.,;:!?]$/.test(w[j])) name = c + ' ' + clean(w[j + 1]).replace(/\.$/, '');
+            else if (d < 0 && j - 1 >= from && (T_M.test(clean(w[j - 1])) || T_F.test(clean(w[j - 1])))) { title = clean(w[j - 1]); name = title + ' ' + name; }
+            return { name, title };
+          }
+        }
+      }
+      return null;
+    };
+    let prev = [];
+    units.forEach((u, ui) => {
+      const hit = find(u.pa, Math.min(u.pe, u.pa + 400));
+      let id = 0;
+      if (hit && hit.name) { id = 3 + charId(hit.name, hit.title); }
+      else if (hit && hit.g) { id = lastOf[hit.g] >= 0 && u.a - lastOf[hit.g + 'at'] < 400 ? 3 + lastOf[hit.g] : (hit.g === 'm' ? 1 : 2); }
+      else if (prev.length >= 2 && prev[0].id !== prev[1].id && prev[0].id >= 3 && prev[1].id >= 3 && prev[0].pe === u.pa) id = prev[1].id;
+      if (id >= 3) { const c = chars[id - 3]; c.n++; lastOf[c.g] = id - 3; lastOf[c.g + 'at'] = u.a; }
+      for (let k = u.pa; k < u.pe; k++) if (spk[k] === 0) spk[k] = id === 0 ? 0 : id;
+      u.id = id; prev = [u, prev[0]].filter(Boolean);
+    });
+    return { spk, chars };
+  }
+  return { analyze };
+})();
+const VOICE_G = { f: /alice|federica|paola|emma|elsa|isabella|samantha|karen|moira|tessa|fiona|victoria|allison|ava|susan|serena|kate|zoe|nicky|martha|catherine|zira|hazel|sandy|shelley|flo|grandma|amelie|anna|laura|sara|silvia|giulia|chiara|female|donna/i,
+  m: /luca|diego|cosimo|giorgio|daniel|alex|fred|tom\b|aaron|arthur|oliver|gordon|rishi|evan|nathan|lee\b|reed|rocko|eddy|grandpa|david|mark|george|male|uomo|riccardo|marco|paolo/i };
+const voiceGender = v => VOICE_G.f.test(v.name) ? 'f' : VOICE_G.m.test(v.name) ? 'm' : '';
+const charOver = () => R.meta ? LS.get('chars_' + R.meta.id, {}) : {};
+function dialogueFor() {
+  if (!R.book) return null;
+  if (R.dlgBook !== R.book) { R.dlg = Dlg.analyze(R.book, bookLang(), charOver()); R.dlgBook = R.book; }
+  return R.dlg;
+}
+/* voice and pitch for a speaker id: -1 narrator, 0 unknown, 1 male, 2 female, 3+ character */
+function voiceForSpeaker(id, lang) {
+  const all = Tts.voicesFor(lang), byURI = u => all.find(v => v.voiceURI === u);
+  const narr = byURI(P['mv_' + lang + '_narr']) || Tts.pickVoice(lang);
+  if (id < 0 || !P.mvOn) return { voice: narr, pitch: 1 };
+  const d = dialogueFor(), ch = id >= 3 && d ? d.chars[id - 3] : null;
+  const g = ch ? ch.g : id === 1 ? 'm' : id === 2 ? 'f' : 'x';
+  let voice = byURI(P['mv_' + lang + '_' + g]);
+  if (!voice) voice = all.find(v => voiceGender(v) === g && (!narr || v.voiceURI !== narr.voiceURI)) || (g === 'x' ? all.find(v => !narr || v.voiceURI !== narr.voiceURI) : null) || narr;
+  let pitch = 1;
+  if (ch && P.mvChars) {
+    const o = charOver()[ch.name];
+    const ov = o && o.v && byURI(o.v);
+    if (ov) voice = ov;
+    else {
+      const same = d.chars.filter(c => c.g === ch.g && c.n > 0), k = Math.max(0, same.indexOf(ch));
+      const pool = all.filter(v => voiceGender(v) === g && (!narr || v.voiceURI !== narr.voiceURI));
+      if (pool.length) voice = pool[k % pool.length];
+      pitch = [1, 0.88, 1.12, 0.8, 1.2][Math.floor(k / Math.max(1, pool.length)) % 5];
+    }
+  }
+  if (narr && voice && voice.voiceURI === narr.voiceURI) pitch *= g === 'm' ? 0.75 : g === 'f' ? 1.35 : 1.15;
+  return { voice, pitch: clamp(pitch, 0.5, 2) };
+}
+function voiceSelect(lang, key, label) {
+  const sel = el('select', { 'aria-label': label, style: 'width:100%' });
+  sel.append(el('option', { value: '', text: 'Automatica' }));
+  for (const v of Tts.voicesFor(lang)) { const o = el('option', { value: v.voiceURI, text: v.name + (voiceGender(v) ? (voiceGender(v) === 'f' ? ' (f)' : ' (m)') : '') }); if (P[key] === v.voiceURI) o.selected = true; sel.append(o); }
+  sel.onchange = () => { P[key] = sel.value; save(); };
+  return el('div', { class: 'field' }, el('label', null, label), sel);
+}
+function charactersSheet() {
+  if (!R.book) return;
+  pause();
+  R.dlgBook = null;
+  const d = dialogueFor(), lang = bookLang(), body = el('div');
+  const list = d.chars.filter(c => c.n > 0).sort((a, b) => b.n - a.n).slice(0, 40);
+  if (!list.length) body.append(el('p', { class: 'note', text: 'Non ho riconosciuto personaggi in questo libro. Funziona quando il testo dice chi parla, per esempio «disse Maria».' }));
+  for (const c of list) {
+    const over = charOver(), o = over[c.name] || {};
+    const sel = el('select', { 'aria-label': 'Voce di ' + c.name });
+    sel.append(el('option', { value: '', text: 'Automatica' }));
+    for (const v of Tts.voicesFor(lang)) { const op = el('option', { value: v.voiceURI, text: v.name }); if (o.v === v.voiceURI) op.selected = true; sel.append(op); }
+    const store = patch => { const a = charOver(); a[c.name] = Object.assign({}, a[c.name], patch); LS.set('chars_' + R.meta.id, a); R.dlgBook = null; };
+    sel.onchange = () => store({ v: sel.value });
+    const g = el('select', { 'aria-label': 'Maschio o femmina' }, el('option', { value: 'm', text: 'Maschio' }), el('option', { value: 'f', text: 'Femmina' }));
+    g.value = c.g; g.onchange = () => { store({ g: g.value }); };
+    body.append(el('div', { class: 'vrow' }, el('span', { class: 'n' }, c.name, el('span', { class: 'sub dim', style: 'display:block;font-size:13px', text: c.n + (c.n === 1 ? ' battuta' : ' battute') })), g, sel,
+      el('button', { text: 'Prova', onclick: () => { R.dlgBook = null; const r = voiceForSpeaker(3 + dialogueFor().chars.findIndex(x => x.name === c.name), lang); if (r.voice) Tts.test(r.voice, lang === 'en' ? 'Hello, my name is ' + c.name + '.' : 'Ciao, sono ' + c.name + '.', r.pitch); } })));
+  }
+  sheet('Personaggi (beta)', body, [{ t: 'Fatto' }]);
+}
+
 /* text to speech with the device voices */
 const Tts = (() => {
   const ss = window.speechSynthesis;
@@ -898,6 +1050,7 @@ const Tts = (() => {
     return vs.find(v => v.voiceURI === want) || vs.find(v => /premium|enhanced|migliorat/i.test(v.name)) || vs.find(v => v.default) || vs.find(v => v.localService) || vs[0];
   }
   function chunkAt(p) {
+    const dd = P.mvOn ? dialogueFor() : null, spk = dd ? dd.spk : null;
     const w = R.book.words, n = w.length; let e = p;
     while (e < n && w[e] === '▣') e++;
     if (e > p) return { img: true, p, e };
@@ -905,6 +1058,7 @@ const Tts = (() => {
     for (e = p; e < n && e - p < 40; e++) {
       if (w[e] === '▣') break;
       if (e > p && isPara(e)) break;
+      if (spk && e > p && spk[e] !== spk[p]) break;
       words.push(w[e]);
       if (SENT_END.test(w[e]) && words.length >= 3) { e++; break; }
       if (e - p >= 28 && /[,;:]$/.test(w[e])) { e++; break; }
@@ -922,7 +1076,8 @@ const Tts = (() => {
     if (ch.img) { setWord(s, p); pauseT = setTimeout(() => speakFrom(ch.e, s), P.imgSec * 1000); return; }
     const lang = bookLang();
     const u = new SpeechSynthesisUtterance(ch.text);
-    const v = pickVoice(lang);
+    const sv = P.mvOn ? voiceForSpeaker(dialogueFor().spk[p], lang) : { voice: pickVoice(lang), pitch: 1 }, v = sv.voice;
+    u.pitch = sv.pitch;
     if (v) { u.voice = v; u.lang = v.lang; } else u.lang = lang === 'en' ? 'en-US' : lang === 'it' ? 'it-IT' : lang;
     u.rate = clamp(P.wpm / BASE, 0.5, 2);
     let gotB = false, t0 = 0;
@@ -988,9 +1143,9 @@ const Tts = (() => {
       speakFrom(p, session);
     },
     stop() { session++; clearTimeout(pauseT); clearInterval(est); if (busy()) ss.cancel(); if (silent) try { silent.pause(); } catch (e) { } },
-    test(v, text) {
+    test(v, text, pitch) {
       if (!ss) return; session++; unlock(); if (busy()) ss.cancel();
-      const u = new SpeechSynthesisUtterance(text); u.voice = v; u.lang = v.lang;
+      const u = new SpeechSynthesisUtterance(text); u.voice = v; u.lang = v.lang; if (pitch) u.pitch = pitch;
       u.onend = u.onerror = ev => { if (ev && ev.error && ev.error !== 'interrupted' && ev.error !== 'canceled') toast('Errore della voce: ' + ev.error); };
       Tts._u = u; ss.speak(u);
     }
@@ -1014,6 +1169,18 @@ function voicesSheet() {
           el('button', { text: 'Prova', onclick: () => Tts.test(v, sample) }),
           el('button', { class: using ? 'on' : '', text: using ? 'In uso' : 'Usa questa', onclick: () => { P['voice_' + lang] = v.voiceURI; save(); draw(); } })));
       }
+    }
+    body.append(el('h4', { text: 'Voci diverse per narratore e dialoghi (beta)' }));
+    body.append(check('Usa voci diverse per narratore, dialoghi, uomini e donne (beta)', P.mvOn, v => { P.mvOn = v; save(); draw(); }));
+    if (P.mvOn) {
+      body.append(el('p', { class: 'note', text: 'Il testo tra virgolette o dopo il trattino è letto come dialogo. Chi parla si capisce da frasi come «disse Maria» o «rispose lui»: a volte sbaglia. Se c\'è una sola voce, cambia il tono.' }));
+      for (const [lang, title] of [['it', 'Italiano'], ['en', 'Inglese']]) {
+        if (!Tts.voicesFor(lang).length) continue;
+        body.append(el('b', { text: title }));
+        body.append(voiceSelect(lang, 'mv_' + lang + '_narr', 'Narratore'), voiceSelect(lang, 'mv_' + lang + '_m', 'Dialoghi di un uomo'), voiceSelect(lang, 'mv_' + lang + '_f', 'Dialoghi di una donna'), voiceSelect(lang, 'mv_' + lang + '_x', 'Dialoghi quando non si sa chi parla'));
+      }
+      body.append(check('Una voce diversa per ogni personaggio (beta)', P.mvChars, v => { P.mvChars = v; save(); draw(); }));
+      if (P.mvChars && R.book) body.append(el('button', { text: 'Personaggi di questo libro…', onclick: charactersSheet }));
     }
     body.append(el('p', { class: 'note', html: 'Su iPad puoi scaricare voci migliori (quelle «Migliorata» o «Premium»): <b>Impostazioni › Accessibilità › Contenuto letto › Voci</b>. Dopo averle scaricate chiudi e riapri Parola.' }));
   };
@@ -1553,5 +1720,5 @@ if (document.fonts) document.fonts.load('40px Atkinson').then(() => { if (R.book
 try {
   if ('serviceWorker' in navigator && location.protocol === 'https:' && window.top === window) navigator.serviceWorker.register('sw.js').catch(() => { });
 } catch (e) { }
-window.Parola = { R, P, openBook, closeBook, importFiles, deleteBook, books: () => BOOKS, play, pause, jump, goTo, Sync, LS, renderLibrary };
+window.Parola = { dialogueFor, voiceForSpeaker, R, P, openBook, closeBook, importFiles, deleteBook, books: () => BOOKS, play, pause, jump, goTo, Sync, LS, renderLibrary };
 }
