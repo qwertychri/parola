@@ -5,7 +5,7 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const nf = n => Math.round(n).toLocaleString('it-IT');
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const VERSION = '1.5';
+const VERSION = '1.6';
 
 /* ---------- storage ---------- */
 const mem = {};
@@ -1043,7 +1043,31 @@ const Tts = (() => {
   const ss = window.speechSynthesis;
   let session = 0, est = 0, msPerChar = 60, boundaryOk = false, pauseT = 0;
   const BASE = 175;
-  const voicesFor = lang => (ss ? ss.getVoices() : []).filter(v => v.lang.toLowerCase().replace('_', '-').startsWith(lang));
+  const voicesAll = lang => (ss ? ss.getVoices() : []).filter(v => v.lang.toLowerCase().replace('_', '-').startsWith(lang));
+  // voices that a check found silent (on iPad: listed but not downloaded) are left out
+  const voicesFor = lang => { const ok = LS.get('vok', {}); const all = voicesAll(lang), good = all.filter(v => ok[v.voiceURI] !== false); return good.length ? good : all; };
+  // speak a word almost silently and see whether the voice really talks
+  function probe(v) {
+    return new Promise(res => {
+      let t0 = 0, done = false;
+      const fin = ok => { if (done) return; done = true; clearTimeout(to); res(ok); };
+      const u = new SpeechSynthesisUtterance(v.lang.startsWith('it') ? 'prova di voce' : 'voice test');
+      u.voice = v; u.lang = v.lang; u.volume = 0.01;
+      u.onstart = () => { t0 = performance.now(); };
+      u.onend = () => fin(t0 > 0 && performance.now() - t0 > 150);
+      u.onerror = () => fin(false);
+      const to = setTimeout(() => { try { ss.cancel(); } catch (e) { } fin(false); }, 4000);
+      Tts._u = u; ss.speak(u);
+    });
+  }
+  async function checkVoices(onProgress) {
+    if (!ss) return;
+    unlock();
+    const list = [...voicesAll('it'), ...voicesAll('en')], ok = {};
+    for (let i = 0; i < list.length; i++) { if (onProgress) onProgress(i, list.length); ok[list[i].voiceURI] = await probe(list[i]); }
+    LS.set('vok', ok);
+    return ok;
+  }
   function pickVoice(lang) {
     const vs = voicesFor(lang); if (!vs.length) return null;
     const want = P['voice_' + lang];
@@ -1133,7 +1157,7 @@ const Tts = (() => {
     try { if (ss) ss.resume(); } catch (e) { }
   }
   return {
-    voicesFor, pickVoice, unlock,
+    voicesFor, voicesAll, pickVoice, unlock, checkVoices,
     start(p) {
       if (!ss) { toast('Questo browser non ha la lettura ad alta voce'); P.tts = false; save(); updateModeUI(); tick(); return; }
       session++;
@@ -1156,16 +1180,26 @@ function hintOnce(m) { if (hinted) return; hinted = true; toast(m, 4000); }
 function voicesSheet() {
   pause();
   const body = el('div');
+  let showAll = false, checking = false;
+  const runCheck = async () => {
+    if (checking) return; checking = true;
+    const st = $('vcheck'); if (st) st.textContent = 'Controllo le voci…';
+    await Tts.checkVoices((k, n) => { const e = $('vcheck'); if (e) e.textContent = 'Controllo le voci… ' + (k + 1) + ' di ' + n; });
+    checking = false; draw();
+  };
   const draw = () => {
     body.innerHTML = '';
+    const okN = Object.values(LS.get('vok', {})), bad = okN.filter(x => x === false).length;
+    body.append(el('p', { class: 'note', id: 'vcheck', text: okN.length ? (bad ? 'Mostro solo le voci che funzionano su questo dispositivo (' + (bad === 1 ? '1 nascosta perché non scaricata o muta' : bad + ' nascoste perché non scaricate o mute') + ').' : 'Tutte le voci elencate funzionano.') : 'Tocca «Controlla le voci» per tenere solo quelle scaricate che funzionano davvero.' }));
+    body.append(el('div', { class: 'seg' }, el('button', { text: 'Controlla le voci', onclick: runCheck }), el('button', { class: showAll ? 'on' : '', text: showAll ? 'Mostra solo quelle che funzionano' : 'Mostra tutte', onclick: () => { showAll = !showAll; draw(); } })));
     for (const [lang, title, sample] of [['it', 'Italiano', 'Ciao! Questa è la voce che leggerà i tuoi libri.'], ['en', 'Inglese', 'Hello! This is the voice that will read your books.']]) {
       body.append(el('h4', { text: title }));
-      const vs = Tts.voicesFor(lang), cur = Tts.pickVoice(lang);
+      const okMap = LS.get('vok', {}), vs = showAll ? Tts.voicesAll(lang) : Tts.voicesFor(lang), cur = Tts.pickVoice(lang);
       if (!vs.length) body.append(el('p', { class: 'note', text: 'Nessuna voce in ' + title.toLowerCase() + ' su questo dispositivo.' }));
       for (const v of vs) {
         const using = cur && cur.voiceURI === v.voiceURI;
         body.append(el('div', { class: 'vrow' },
-          el('span', { class: 'n' }, v.name, el('span', { class: 'sub dim', style: 'display:block;font-size:13px', text: v.lang + (v.localService ? '' : ' · online') })),
+          el('span', { class: 'n' }, v.name, el('span', { class: 'sub dim', style: 'display:block;font-size:13px', text: v.lang + (v.localService === false ? ' · online' : '') + (okMap[v.voiceURI] === false ? ' · non funziona' : '') })),
           el('button', { text: 'Prova', onclick: () => Tts.test(v, sample) }),
           el('button', { class: using ? 'on' : '', text: using ? 'In uso' : 'Usa questa', onclick: () => { P['voice_' + lang] = v.voiceURI; save(); draw(); } })));
       }
@@ -1187,6 +1221,7 @@ function voicesSheet() {
   draw();
   if (window.speechSynthesis) speechSynthesis.onvoiceschanged = draw;
   sheet('Voci', body, [{ t: 'Fatto' }]);
+  if (window.speechSynthesis && !Object.keys(LS.get('vok', {})).length) runCheck();
 }
 
 
