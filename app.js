@@ -5,7 +5,7 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const nf = n => Math.round(n).toLocaleString('it-IT');
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const VERSION = '1.0';
+const VERSION = '1.1';
 
 /* ---------- storage ---------- */
 const mem = {};
@@ -611,7 +611,7 @@ function updateModeUI() {
   r.classList.toggle('textmode', P.textMode);
   $('rText').classList.toggle('on', P.textMode);
   $('rTts').classList.toggle('on', P.tts);
-  $('hint').textContent = R.book && !R.playing ? 'Tocca la parola per iniziare · scorri a sinistra o a destra di una parola · tieni premuto per il menu' : '';
+  $('hint').textContent = R.book && !R.playing ? (matchMedia('(hover: hover) and (pointer: fine)').matches ? 'Clicca la parola o premi Spazio per iniziare · ← → una parola · ? per tutti i tasti' : 'Tocca la parola per iniziare · scorri a sinistra o a destra di una parola · tieni premuto per il menu') : '';
   $('wpm').value = P.wpm;
   $('wLbl').textContent = P.wpm + ' parole/min';
   if (ctxVisible()) renderCtx(true);
@@ -973,8 +973,6 @@ $('bFeedback').onclick = feedbackSheet;
 $('q').oninput = renderLibrary;
 $('sort').value = LS.get('sort', 'recent');
 $('sort').onchange = () => { LS.set('sort', $('sort').value); renderLibrary(); };
-$('lib').addEventListener('dragover', e => e.preventDefault());
-$('lib').addEventListener('drop', e => { e.preventDefault(); importFiles(e.dataTransfer.files); });
 $('rBack').onclick = closeBook;
 $('rToc').onclick = tocSheet;
 $('rSearch').onclick = searchSheet;
@@ -1016,12 +1014,44 @@ document.addEventListener('keydown', e => {
   const ae = document.activeElement;
   if (!R.book || sheets.length || (ae && /INPUT|TEXTAREA|SELECT/.test(ae.tagName) && ae.type !== 'range')) return;
   if (!$('full').hidden) { if (e.key === 'Escape') closeFull(); return; }
-  if (e.key === ' ') { e.preventDefault(); togglePlay(); }
-  else if (e.key === 'ArrowLeft') { e.preventDefault(); jump(e.shiftKey ? -10 : -1); }
-  else if (e.key === 'ArrowRight') { e.preventDefault(); jump(e.shiftKey ? 10 : 1); }
-  else if (e.key === 'ArrowUp') { e.preventDefault(); setWpm(P.wpm + 10); }
-  else if (e.key === 'ArrowDown') { e.preventDefault(); setWpm(P.wpm - 10); }
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  const acts = {
+    ' ': togglePlay, ArrowLeft: () => jump(e.shiftKey ? -10 : -1), ArrowRight: () => jump(e.shiftKey ? 10 : 1),
+    ArrowUp: () => setWpm(P.wpm + (e.shiftKey ? 50 : 10)), ArrowDown: () => setWpm(P.wpm - (e.shiftKey ? 50 : 10)),
+    PageUp: () => jump(-100), PageDown: () => jump(100), Home: sentenceStart, Backspace: sentenceStart,
+    c: tocSheet, f: searchSheet, '/': searchSheet, b: marksSheet, m: () => { pause(); addBookmark(); }, t: () => $('rText').click(), v: () => $('rTts').click(),
+    a: aaSheet, s: settingsSheet, '?': keysSheet, Escape: closeBook, '+': () => { P.size = clamp(P.size + 4, 16, 140); save(); drawWord(); }, '-': () => { P.size = clamp(P.size - 4, 16, 140); save(); drawWord(); }
+  };
+  if (acts[k]) { e.preventDefault(); acts[k](); }
 });
+const KEYS = [['Spazio', 'Avvia / pausa'], ['← →', 'Una parola indietro / avanti'], ['Maiusc + ← →', '10 parole indietro / avanti'], ['Pag ↑ / Pag ↓', '100 parole indietro / avanti'],
+  ['Home o ⌫', 'Inizio della frase'], ['↑ ↓', 'Velocità ±10 (con Maiusc ±50)'], ['+ −', 'Parola più grande / più piccola'], ['C', 'Capitoli e Vai a %'], ['F o /', 'Cerca nel libro'],
+  ['B', 'Segnalibri'], ['M', 'Nuovo segnalibro qui'], ['T', 'Testo intorno sempre visibile'], ['V', 'Voce sì / no'], ['A', 'Testo e carattere'], ['S', 'Impostazioni'], ['Esc', 'Torna alla libreria'], ['?', 'Questa lista']];
+function keysSheet() {
+  sheet('Tasti rapidi', el('div', { class: 'list' }, KEYS.map(([k, d]) => el('div', { class: 'row' }, el('kbd', { text: k }), el('span', { text: d })))),
+    [{ t: 'Chiudi' }]);
+}
+$('rKeys').onclick = keysSheet;
+/* install as an app on computer (Chrome / Edge) */
+let installEvt = null;
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; $('bInstall').hidden = false; });
+window.addEventListener('appinstalled', () => { $('bInstall').hidden = true; installEvt = null; toast('Parola è installata'); });
+$('bInstall').onclick = async () => { if (!installEvt) return; installEvt.prompt(); try { await installEvt.userChoice; } catch (e) { } installEvt = null; $('bInstall').hidden = true; };
+/* drop an EPUB anywhere, also while reading */
+{
+  let dz = 0;
+  const showDrop = on => document.body.classList.toggle('dropping', on);
+  window.addEventListener('dragenter', e => { if ([...(e.dataTransfer && e.dataTransfer.types || [])].includes('Files')) { dz++; showDrop(true); } });
+  window.addEventListener('dragleave', () => { dz = Math.max(0, dz - 1); if (!dz) showDrop(false); });
+  window.addEventListener('dragover', e => e.preventDefault());
+  window.addEventListener('drop', e => { e.preventDefault(); dz = 0; showDrop(false); if (e.dataTransfer && e.dataTransfer.files.length) { if (R.book) closeBook(); importFiles(e.dataTransfer.files); } });
+}
+/* mouse wheel on the word: up = back, down = forward */
+{
+  let acc = 0;
+  $('wordBox').addEventListener('wheel', e => { e.preventDefault(); acc += e.deltaY; if (Math.abs(acc) > 40) { jump(acc > 0 ? 1 : -1); acc = 0; } }, { passive: false });
+}
 document.addEventListener('visibilitychange', () => { if (document.hidden) { pause(); savePos(true); } });
 window.addEventListener('pagehide', () => savePos(true));
 let rsT = 0;
