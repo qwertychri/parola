@@ -5,7 +5,7 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const nf = n => Math.round(n).toLocaleString('it-IT');
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const VERSION = '2.2';
+const VERSION = '2.3';
 
 /* ---------- storage ---------- */
 const mem = {};
@@ -49,7 +49,7 @@ const dbDelPrefix = (s, p) => idb(s, 'readwrite', st => st.delete(IDBKeyRange.bo
 
 /* ---------- prefs ---------- */
 const DEF = { wpm: 300, size: 56, wordFont: 0, ctxFont: 1, ctxSize: 20, ctxLh: 1.5, ctxMar: 24, ctxJust: false, bg: 0, accent: 0, pause: 3, smart: true, ramp: true, pivot: true,
-  imgSec: 6, imgPause: false, hideBtn: false, resumeBack: 5, textMode: false, view: '', textCol: 0, tts: false, ttsLang: 'auto', voice_it: '', voice_en: '', sizeChosen: false, fitLong: false, mvOn: false, mvChars: false, mailTo: '' };
+  imgSec: 6, imgPause: false, hideBtn: false, resumeBack: 5, textMode: false, view: '', textCol: 0, guides: true, tts: false, ttsLang: 'auto', voice_it: '', voice_en: '', sizeChosen: false, fitLong: false, mvOn: false, mvChars: false, mailTo: '' };
 const P = Object.assign({}, DEF, LS.get('prefs', {}));
 const save = () => LS.set('prefs', P);
 
@@ -416,7 +416,7 @@ function drawWord() {
   if (W.width !== Math.round(w * dpr) || W.height !== Math.round(h * dpr)) { W.width = Math.round(w * dpr); W.height = Math.round(h * dpr); W.style.height = h + 'px'; }
   const c = wctx; c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, w, h);
   const margin = w * 0.04, px = w * (window.innerWidth <= 560 ? 0.47 : 0.40), cy = h / 2;
-  c.strokeStyle = C.dim; c.globalAlpha = R.immersive ? 0 : 0.45; c.lineWidth = 1.2;
+  c.strokeStyle = C.dim; c.globalAlpha = R.immersive || P.guides === false ? 0 : 0.45; c.lineWidth = 1.2;
   const gT = h * 0.12, gB = h * 0.88, tk = h * 0.10;
   c.beginPath(); c.moveTo(margin, gT); c.lineTo(w - margin, gT); c.moveTo(margin, gB); c.lineTo(w - margin, gB);
   c.moveTo(px, gT); c.lineTo(px, gT + tk); c.moveTo(px, gB - tk); c.lineTo(px, gB); c.stroke();
@@ -893,6 +893,7 @@ function settingsSheet() {
     check('Pause intelligenti (punteggiatura, parole lunghe, paragrafi)', P.smart, v => { P.smart = v; save(); }),
     check('Partenza graduale', P.ramp, v => { P.ramp = v; save(); }),
     check('Rimpicciolisci le parole lunghe che non entrano (altrimenti la grandezza resta fissa)', P.fitLong, v => { P.fitLong = v; save(); drawWord(); }),
+    check('Righe guida sopra e sotto la parola', P.guides !== false, v => { P.guides = v; save(); drawWord(); }),
     check('Lettera di fissazione colorata', P.pivot, v => { P.pivot = v; save(); drawWord(); }),
     check('Nascondi i pulsanti durante la lettura', P.hideBtn, v => { P.hideBtn = v; save(); updateModeUI(); }),
     slider('Alla riapertura torna indietro di', 0, 30, 1, P.resumeBack, v => v + ' parole', v => { P.resumeBack = v; save(); }),
