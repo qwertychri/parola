@@ -202,3 +202,8 @@ kbd{flex:none;min-width:8.5em;font:inherit;font-weight:700;font-size:14px;backgr
 .view-text .ctx{display:block}
 .view-word .ctx,.view-word #hint{display:none!important}
 .view-word #spacerBot{display:block!important}
+
+/* immersion */
+.immersive .rtop,.immersive .rbot,.immersive #hint,.immersive .ctx,.immersive #media,.immersive .backpill,.immersive #frames{display:none!important}
+.immersive #spacerBot,.immersive #spacerTop{display:block!important}
+.immersive .stage{cursor:pointer}
