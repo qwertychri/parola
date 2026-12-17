@@ -5,7 +5,7 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const nf = n => Math.round(n).toLocaleString('it-IT');
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const VERSION = '2.0';
+const VERSION = '2.1';
 
 /* ---------- storage ---------- */
 const mem = {};
@@ -49,7 +49,7 @@ const dbDelPrefix = (s, p) => idb(s, 'readwrite', st => st.delete(IDBKeyRange.bo
 
 /* ---------- prefs ---------- */
 const DEF = { wpm: 300, size: 56, wordFont: 0, ctxFont: 1, ctxSize: 20, ctxLh: 1.5, ctxMar: 24, ctxJust: false, bg: 0, accent: 0, pause: 3, smart: true, ramp: true, pivot: true,
-  imgSec: 6, imgPause: false, hideBtn: false, resumeBack: 5, textMode: false, view: '', tts: false, ttsLang: 'auto', voice_it: '', voice_en: '', sizeChosen: false, fitLong: false, mvOn: false, mvChars: false, mailTo: '' };
+  imgSec: 6, imgPause: false, hideBtn: false, resumeBack: 5, textMode: false, view: '', textCol: 0, tts: false, ttsLang: 'auto', voice_it: '', voice_en: '', sizeChosen: false, fitLong: false, mvOn: false, mvChars: false, mailTo: '' };
 const P = Object.assign({}, DEF, LS.get('prefs', {}));
 const save = () => LS.set('prefs', P);
 
@@ -61,6 +61,13 @@ const FACES = [['Atkinson Hyperlegible', 'Atkinson, system-ui, sans-serif'], ['L
   ['Source Serif', 'SourceSerif, Georgia, serif'], ['Lexend', 'Lexend, system-ui, sans-serif'], ['Sans di sistema', 'system-ui, -apple-system, sans-serif'], ['Serif di sistema', 'ui-serif, "New York", Georgia, serif']];
 const PAUSE_NAMES = ['nessuna', 'minime', 'molto brevi', 'brevi', 'medie', 'normali', 'normali+', 'lunghe', 'lunghe+', 'molto lunghe', 'massime'];
 
+/* colours for the word and the text around it: automatic, soft grey, cream, or a light/dark tint of any accent */
+function textColors() {
+  const bg = BG[P.bg] || BG[0], light = lum(bg) > 0.5, ink = light ? '#151515' : '#ededed';
+  const out = [['Automatico', ink], ['Grigio tenue', blend(bg, ink, 0.72)], [light ? 'Marrone' : 'Crema', light ? '#4a3a28' : '#e6d8bc']];
+  AC.forEach((a, i) => out.push([AC_NAMES[i] + (light ? ' scuro' : ' chiaro'), light ? blend(a, '#000000', 0.45) : blend(a, '#ffffff', 0.55)]));
+  return out;
+}
 const rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
 const lum = h => { const [r, g, b] = rgb(h); return (0.299 * r + 0.587 * g + 0.114 * b) / 255; };
 const blend = (a, b, t) => { const x = rgb(a), y = rgb(b); return '#' + x.map((v, i) => Math.round(v * (1 - t) + y[i] * t).toString(16).padStart(2, '0')).join(''); };
@@ -70,6 +77,9 @@ function applyTheme() {
   const bg = BG[P.bg] || BG[0], light = lum(bg) > 0.5, ink = light ? '#151515' : '#ededed';
   C = { bg, ink, dim: blend(bg, ink, 0.55), acc: AC[P.accent] || AC[0], panel: blend(bg, ink, light ? 0.05 : 0.07), btn: blend(bg, ink, light ? 0.10 : 0.13), light };
   C.onacc = lum(C.acc) > 0.62 ? '#151515' : '#ffffff';
+  const tc = textColors();
+  C.word = (tc[P.textCol] || tc[0])[1];
+  document.documentElement.style.setProperty('--word', C.word);
   const r = document.documentElement.style;
   for (const k of ['bg', 'ink', 'dim', 'acc', 'panel', 'btn', 'onacc']) r.setProperty('--' + k, C[k]);
   document.documentElement.style.colorScheme = light ? 'light' : 'dark';
@@ -430,9 +440,9 @@ function drawWord() {
   if (postW + pivW / 2 > w - margin - px) sc = Math.min(sc, (w - margin - px) / (postW + pivW / 2));
   if (sc < 1 && P.fitLong) { s *= sc; c.font = `${bold}${s}px ${fam}`; preW = c.measureText(pre).width; pivW = c.measureText(piv).width; }
   const x0 = px - pivW / 2 - preW;
-  c.fillStyle = C.ink; c.fillText(pre, x0, base);
-  c.fillStyle = P.pivot ? C.acc : C.ink; c.fillText(piv, x0 + preW, base);
-  c.fillStyle = C.ink; c.fillText(post, x0 + preW + pivW, base);
+  c.fillStyle = C.word; c.fillText(pre, x0, base);
+  c.fillStyle = P.pivot ? C.acc : C.word; c.fillText(piv, x0 + preW, base);
+  c.fillStyle = C.word; c.fillText(post, x0 + preW + pivW, base);
 }
 
 function showWord() {
@@ -842,17 +852,21 @@ function chooseSizeFirst() {
 }
 function colorsSheet() {
   const prev = el('div', { class: 'preview' });
-  const drawPrev = () => { prev.style.background = C.bg; prev.style.color = C.ink; prev.innerHTML = `le<b style="color:${C.acc}">t</b>tura`; };
-  const sw = (cols, names, key) => {
+  const drawPrev = () => { prev.style.background = C.bg; prev.style.color = C.word; prev.innerHTML = `le<b style="color:${C.acc}">t</b>tura`; };
+  const sw = (cols, names, key, onBg, after) => {
     const box = el('div', { class: 'sw' });
     cols.forEach((c, i) => {
-      const b = el('button', { class: P[key] === i ? 'on' : '', style: 'background:' + c, 'aria-label': names[i], title: names[i], onclick: () => { P[key] = i; save(); applyTheme(); drawPrev(); for (const x of box.querySelectorAll('button')) x.classList.remove('on'); b.classList.add('on'); } });
+      const b = el('button', { class: (P[key] || 0) === i ? 'on' : '', style: 'background:' + (onBg ? C.bg : c) + (onBg ? ';color:' + c + ';font-size:26px;font-weight:700;box-shadow:inset 0 0 0 1px ' + C.btn : ''), text: onBg ? 'Aa' : '', 'aria-label': names[i], title: names[i], onclick: () => { P[key] = i; save(); applyTheme(); drawPrev(); for (const x of box.querySelectorAll('button')) x.classList.remove('on'); b.classList.add('on'); if (after) after(); } });
       box.append(el('div', null, b, el('small', { text: names[i] })));
     });
     return box;
   };
-  drawPrev();
-  sheet('Colori', el('div', null, prev, el('h4', { text: 'Sfondo' }), sw(BG, BG_NAMES, 'bg'), el('h4', { text: 'Colore della lettera e dei pulsanti' }), sw(AC, AC_NAMES, 'accent')), [{ t: 'Fatto' }]);
+  const tBox = el('div');
+  const drawText = () => { tBox.innerHTML = ''; const tc = textColors(); tBox.append(sw(tc.map(x => x[1]), tc.map(x => x[0]), 'textCol', true)); };
+  drawPrev(); drawText();
+  const body = el('div', null, prev, el('h4', { text: 'Sfondo' }), sw(BG, BG_NAMES, 'bg', false, drawText), el('h4', { text: 'Colore della lettera e dei pulsanti' }), sw(AC, AC_NAMES, 'accent', false, drawText),
+    el('h4', { text: 'Colore del resto della parola e del testo' }), el('p', { class: 'note', text: 'Di notte un colore più tenue del bianco stanca meno gli occhi.' }), tBox);
+  sheet('Colori', body, [{ t: 'Fatto' }]);
 }
 function feedbackSheet() {
   const kinds = [['Idea o richiesta', 'Richiesta', 'Scrivi qui la tua idea o richiesta:\n\n'], ['Segnala un problema', 'Problema', 'Cosa è successo? Cosa stavi facendo (quale libro, quale schermata)?\n\n'], ['Altro', 'Feedback', '\n\n']];

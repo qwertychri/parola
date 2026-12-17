@@ -70,7 +70,7 @@ input[type=range]{accent-color:var(--acc);width:100%;height:44px;margin:0}
 .wordbox{flex:none;position:relative;touch-action:none;user-select:none;-webkit-user-select:none;cursor:pointer}
 .wordbox canvas{display:block;width:100%}
 .hint{text-align:center;font-size:14px;min-height:20px;padding:0 16px}
-.ctx{flex:1 1 0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:10px var(--mar,24px) 20px;font-family:var(--cfont);font-size:var(--csz,19px);line-height:var(--clh,1.5);text-align:var(--cal,left);display:none;-webkit-hyphens:auto;hyphens:auto}
+.ctx{color:var(--word,var(--ink));flex:1 1 0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:10px var(--mar,24px) 20px;font-family:var(--cfont);font-size:var(--csz,19px);line-height:var(--clh,1.5);text-align:var(--cal,left);display:none;-webkit-hyphens:auto;hyphens:auto}
 .reader-ctx .ctx{display:block}
 .reader-ctx #spacerBot{display:none}
 .ctx p{margin:0 0 .7em}
