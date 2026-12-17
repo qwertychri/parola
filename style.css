@@ -196,3 +196,9 @@ kbd{flex:none;min-width:8.5em;font:inherit;font-weight:700;font-size:14px;backgr
   .backpill{top:calc(56px + env(safe-area-inset-top))}
   .sheet{max-height:92vh}
 }
+
+/* what to show */
+.view-text #wordBox,.view-text #hint,.view-text #spacerTop{display:none!important}
+.view-text .ctx{display:block}
+.view-word .ctx,.view-word #hint{display:none!important}
+.view-word #spacerBot{display:block!important}
