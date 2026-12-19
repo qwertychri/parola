@@ -5,7 +5,7 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const nf = n => Math.round(n).toLocaleString('it-IT');
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const VERSION = '2.3';
+const VERSION = '2.4';
 
 /* ---------- storage ---------- */
 const mem = {};
@@ -1001,7 +1001,7 @@ const Dlg = (() => {
 })();
 const VOICE_G = { f: /alice|federica|paola|emma|elsa|isabella|samantha|karen|moira|tessa|fiona|victoria|allison|ava|susan|serena|kate|zoe|nicky|martha|catherine|zira|hazel|sandy|shelley|flo|grandma|amelie|anna|laura|sara|silvia|giulia|chiara|female|donna/i,
   m: /luca|diego|cosimo|giorgio|daniel|alex|fred|tom\b|aaron|arthur|oliver|gordon|rishi|evan|nathan|lee\b|reed|rocko|eddy|grandpa|david|mark|george|male|uomo|riccardo|marco|paolo/i };
-const voiceGender = v => VOICE_G.f.test(v.name) ? 'f' : VOICE_G.m.test(v.name) ? 'm' : '';
+const voiceGender = v => v.g ? v.g : VOICE_G.f.test(v.name) ? 'f' : VOICE_G.m.test(v.name) ? 'm' : '';
 const charOver = () => R.meta ? LS.get('chars_' + R.meta.id, {}) : {};
 function dialogueFor() {
   if (!R.book) return null;
@@ -1073,7 +1073,7 @@ const Tts = (() => {
   const voicesAll = lang => {
     const all = (ss ? ss.getVoices() : []).filter(v => v.lang.toLowerCase().replace('_', '-').startsWith(lang));
     const seen = new Set();
-    return all.filter(v => { const k = v.voiceURI + '|' + v.name + '|' + v.lang; if (seen.has(k)) return false; seen.add(k); return true; });
+    return Piper.voicesFor(lang).concat(all.filter(v => { const k = v.voiceURI + '|' + v.name + '|' + v.lang; if (seen.has(k)) return false; seen.add(k); return true; }));
   };
   // voices that a check found silent (on iPad: listed but not downloaded) are left out
   const voicesFor = lang => { const bad = LS.get('vbad', {}); const all = voicesAll(lang), good = all.filter(v => !bad[v.voiceURI]); return good.length ? good : all; };
@@ -1101,6 +1101,47 @@ const Tts = (() => {
     for (const x of words) { offs.push(text.length); text += x.replace(/­/g, '') + ' '; }
     return { p, e, text, offs };
   }
+  let player = null, pt = 0;
+  // pause after a piece of text, longer after a sentence or a paragraph
+  function gapAfter(ch) {
+    const last = R.book.words[ch.e - 1] || '';
+    const gap = isPara(ch.e) ? 320 : SENT_END.test(last) ? 200 : /[,;:]$/.test(last) ? 90 : 20;
+    return gap * (P.pause / 5) / Math.max(0.4, P.wpm / 300);
+  }
+  const voiceOf = (p, lang) => P.mvOn ? voiceForSpeaker(dialogueFor().spk[p], lang) : { voice: pickVoice(lang), pitch: 1 };
+  // Piper: speed comes from the voice model; a pitch change plays faster/slower a longer/shorter synth
+  const piperSpeed = pitch => clamp(P.wpm / BASE, 0.5, 3) / pitch;
+  function piperPrefetch(p, lang) {
+    if (p >= R.book.words.length) return;
+    const ch = chunkAt(p); if (ch.img) return;
+    const sv = voiceOf(p, lang);
+    if (sv.voice && sv.voice.piper) Piper.synth(sv.voice.piper, ch.text, piperSpeed(sv.pitch)).catch(() => { });
+  }
+  function piperSpeak(ch, v, pitch, s, lang) {
+    const slow = setTimeout(() => { if (s === session) toast('Preparo la voce…', 2500); }, 900);
+    Piper.synth(v.piper, ch.text, piperSpeed(pitch)).then(r => {
+      clearTimeout(slow);
+      if (s !== session || !R.playing) return;
+      const idxOf = ci => { let k = 0; while (k + 1 < ch.offs.length && ch.offs[k + 1] <= ci) k++; return k; };
+      player = Piper.play(r.pcm, r.sr, pitch, () => {
+        clearInterval(pt);
+        if (s !== session) return;
+        if (ch.e >= R.book.words.length) { endOfBook(); return; }
+        setWord(s, ch.e);
+        pauseT = setTimeout(() => speakFrom(ch.e, s), gapAfter(ch));
+      });
+      clearInterval(pt);
+      // the word follows the share of the text already spoken
+      const len = Math.max(1, ch.text.length - 1);
+      pt = setInterval(() => { if (s !== session || !player) { clearInterval(pt); return; } setWord(s, ch.p + idxOf(player.frac() * len)); }, 40);
+      piperPrefetch(ch.e, lang);
+    }).catch(err => {
+      clearTimeout(slow);
+      if (s !== session) return;
+      toast('La voce ' + v.name + ' non funziona (' + err.message + '): uso quella del sistema', 4000);
+      speakFrom(ch.p, s, true);
+    });
+  }
   function setWord(s, p) { if (s !== session || !R.playing) return; if (p !== R.pos) { R.pos = p; R.wordsRead++; showWord(); } }
   function speakFrom(p, s, plain) {
     if (s !== session || !R.playing) return;
@@ -1109,9 +1150,11 @@ const Tts = (() => {
     if (ch.img) { setWord(s, p); pauseT = setTimeout(() => speakFrom(ch.e, s), P.imgSec * 1000); return; }
     const lang = bookLang();
     const u = new SpeechSynthesisUtterance(ch.text);
-    const sv = P.mvOn ? voiceForSpeaker(dialogueFor().spk[p], lang) : { voice: pickVoice(lang), pitch: 1 }, v = sv.voice;
+    const sv = voiceOf(p, lang), v = sv.voice;
+    if (v && v.piper && !plain) { piperSpeak(ch, v, sv.pitch, s, lang); return; }
+    if (v && v.piper) { const sys = voicesAll(lang).find(x => !x.piper); u.lang = sys ? sys.lang : lang === 'it' ? 'it-IT' : 'en-US'; }
     u.pitch = sv.pitch;
-    if (v && !plain) { u.voice = v; u.lang = v.lang; } else u.lang = v ? v.lang : lang === 'en' ? 'en-US' : lang === 'it' ? 'it-IT' : lang;
+    if (v && v.piper) { } else if (v && !plain) { u.voice = v; u.lang = v.lang; } else u.lang = v ? v.lang : lang === 'en' ? 'en-US' : lang === 'it' ? 'it-IT' : lang;
     u.rate = clamp(P.wpm / BASE, 0.5, 2);
     let gotB = false, t0 = 0;
     const idxOf = ci => { let k = 0; while (k + 1 < ch.offs.length && ch.offs[k + 1] <= ci) k++; return k; };
@@ -1135,9 +1178,7 @@ const Tts = (() => {
       clearInterval(est);
       if (s !== session) return;
       if (t0) { const per = (performance.now() - t0) / Math.max(1, ch.text.length); if (per > 5 && per < 400) msPerChar = msPerChar * 0.6 + per * 0.4; }
-      const last = R.book.words[ch.e - 1] || '';
-      let gap = isPara(ch.e) ? 320 : SENT_END.test(last) ? 200 : /[,;:]$/.test(last) ? 90 : 20;
-      gap = gap * (P.pause / 5) / Math.max(0.4, P.wpm / 300);
+      const gap = gapAfter(ch);
       if (ch.e >= R.book.words.length) { endOfBook(); return; }
       setWord(s, ch.e);
       pauseT = setTimeout(() => speakFrom(ch.e, s), gap);
@@ -1174,20 +1215,28 @@ const Tts = (() => {
       silent.currentTime = 0; const pr = silent.play(); if (pr && pr.catch) pr.catch(() => { });
     } catch (e) { }
     try { if (ss && ss.paused) ss.resume(); } catch (e) { }
+    try { if (Piper.ok && (Piper.voicesFor('it').length || Piper.voicesFor('en').length)) Piper.ctx(); } catch (e) { }
   }
 
   return {
     voicesFor, voicesAll, pickVoice, unlock,
     start(p) {
-      if (!ss) { toast('Questo browser non ha la lettura ad alta voce'); P.tts = false; save(); updateModeUI(); tick(); return; }
+      const pv = pickVoice(bookLang());
+      if (!ss && !(pv && pv.piper)) { toast('Questo browser non ha la lettura ad alta voce'); P.tts = false; save(); updateModeUI(); tick(); return; }
       session++;
       unlock();
       if (busy()) ss.cancel();
-      if (P.wpm > 2 * BASE) hintOnce('La voce arriva al massimo a circa ' + (2 * BASE) + ' parole al minuto.');
+      if (P.wpm > 2 * BASE && !(pv && pv.piper)) hintOnce('La voce arriva al massimo a circa ' + (2 * BASE) + ' parole al minuto.');
       speakFrom(p, session);
     },
-    stop() { session++; clearTimeout(pauseT); clearInterval(est); if (busy()) ss.cancel(); },
+    stop() { session++; clearTimeout(pauseT); clearInterval(est); clearInterval(pt); if (player) { player.stop(); player = null; } Piper.stopTest(); if (busy()) ss.cancel(); },
     test(v, text, pitch, plain) {
+      if (v && v.piper && !plain) {
+        session++; if (busy()) ss.cancel(); unlock();
+        const slow = setTimeout(() => toast('Preparo la voce…', 2500), 900);
+        Piper.say(v.piper, text, pitch).then(() => clearTimeout(slow), e => { clearTimeout(slow); toast('La voce non funziona: ' + e.message, 4000); });
+        return;
+      }
       if (!ss) { toast('Questo browser non ha la lettura ad alta voce'); return; }
       session++; const s0 = session; unlock(); if (busy()) ss.cancel();
       const u = new SpeechSynthesisUtterance(text); if (v && !plain) u.voice = v; u.lang = v ? v.lang : 'it-IT'; if (pitch) u.pitch = pitch;
@@ -1215,6 +1264,38 @@ const Tts = (() => {
 })();
 let hinted = false;
 function hintOnce(m) { if (hinted) return; hinted = true; toast(m, 4000); }
+let sampleAudio = null;
+function stopSample() { if (sampleAudio) { sampleAudio.pause(); sampleAudio = null; } }
+function piperStatus(v) {
+  const d = Piper.dl[v.key];
+  if (d) return 'Scarico… ' + (d.total ? Math.round(d.loaded / d.total * 100) + '% di ' + Math.round(d.total / 1048576) + ' MB' : Math.round(d.loaded / 1048576) + ' MB');
+  return (Piper.installed(v.key) ? '✓ scaricata · ' : '') + Piper.details(v);
+}
+/* the Piper voices of the Android app: listen to a sample, download, delete */
+function piperSection(body, draw, getAll, setAll) {
+  body.append(el('h4', { text: 'Voci da scaricare (più naturali, anche offline)' }),
+    el('p', { class: 'note', text: 'Sono le stesse voci Piper dell\'app Android. Ascolta l\'esempio, scarica quella che ti piace e Parola la usa subito. La prima volta scarica anche il motore della voce (circa 30 MB, una volta sola). Le voci restano nel browser.' }));
+  for (const [lang, title] of [['it', 'Italiano'], ['en', 'Inglese']]) {
+    const all = Piper.CAT.filter(v => v.lang === lang);
+    const list = getAll() || lang === 'it' ? all : all.filter(v => v.rec || Piper.installed(v.key) || Piper.dl[v.key]);
+    body.append(el('b', { text: title }));
+    for (const v of list) {
+      const inst = Piper.installed(v.key), down = !!Piper.dl[v.key];
+      const btns = [el('button', { text: 'Ascolta', onclick: () => { stopSample(); Piper.stopTest(); sampleAudio = new Audio('samples/' + v.key + '.m4a'); sampleAudio.play().catch(() => toast('Esempio non disponibile')); } })];
+      if (inst) {
+        const using = P['voice_' + lang] === 'piper:' + v.key;
+        btns.push(el('button', { class: using ? 'on' : '', text: using ? 'In uso' : 'Usa questa', onclick: () => { P['voice_' + lang] = 'piper:' + v.key; save(); draw(); } }),
+          el('button', { text: 'Elimina', onclick: () => { if (P['voice_' + lang] === 'piper:' + v.key) { P['voice_' + lang] = ''; save(); } Piper.remove(v.key).then(draw, e => toast(e.message)); } }));
+      } else btns.push(el('button', { text: down ? 'Scarico…' : 'Scarica', disabled: down ? '' : null, onclick: () => {
+        stopSample();
+        Piper.download(v.key).then(() => { P['voice_' + lang] = 'piper:' + v.key; save(); toast('Voce ' + v.name + ' pronta', 2500); draw(); },
+          e => toast('Download non riuscito: ' + e.message + '. Controlla la connessione e riprova.', 5000));
+      } }));
+      body.append(el('div', { class: 'vrow' }, el('span', { class: 'n' }, v.name, el('span', { id: 'pv-' + v.key, class: 'sub dim', style: 'display:block;font-size:13px', text: piperStatus(v) })), ...btns));
+    }
+    if (lang === 'en') body.append(el('button', { text: getAll() ? 'Mostra solo le consigliate' : 'Mostra tutte le voci inglesi (' + all.length + ')', onclick: () => setAll(!getAll()) }));
+  }
+}
 function voicesSheet() {
   pause();
   const body = el('div');
@@ -1226,6 +1307,7 @@ function voicesSheet() {
       el('div', { class: 'seg' }, el('button', { text: 'Prova la voce di sistema', onclick: () => Tts.test(null, 'Ciao! Questa è la voce del tuo dispositivo.', 1, true) }),
         el('button', { text: 'Diagnostica', onclick: () => { diagBox.textContent = Tts.diag(); } }),
         el('button', { text: 'Rimostra le voci nascoste', onclick: () => { LS.del('vbad'); draw(); } })), diagBox);
+    if (Piper.ok) piperSection(body, draw, () => showAll, v => { showAll = v; draw(); });
     for (const [lang, title, sample] of [['it', 'Italiano', 'Ciao! Questa è la voce che leggerà i tuoi libri.'], ['en', 'Inglese', 'Hello! This is the voice that will read your books.']]) {
       body.append(el('h4', { text: title }));
       const okMap = LS.get('vbad', {}), vs = Tts.voicesFor(lang), cur = Tts.pickVoice(lang);
@@ -1250,11 +1332,18 @@ function voicesSheet() {
       body.append(check('Una voce diversa per ogni personaggio (beta)', P.mvChars, v => { P.mvChars = v; save(); draw(); }));
       if (P.mvChars && R.book) body.append(el('button', { text: 'Personaggi di questo libro…', onclick: charactersSheet }));
     }
+    body.append(el('p', { class: 'note', html: 'Su Windows puoi aggiungere voci del sistema da <b>Impostazioni › Ora e lingua › Voce › Aggiungi voci</b>. In Microsoft Edge trovi anche le voci «Natural» (online), molto più naturali: compaiono qui sopra con la scritta «online».' }));
     body.append(el('p', { class: 'note', html: 'Su iPad puoi scaricare voci migliori (quelle «Migliorata» o «Premium»): <b>Impostazioni › Accessibilità › Contenuto letto › Voci</b>. Dopo averle scaricate chiudi e riapri Parola.' }));
   };
   draw();
   if (window.speechSynthesis) speechSynthesis.onvoiceschanged = draw;
-  sheet('Voci', body, [{ t: 'Fatto' }]);
+  let busyKeys = '';
+  Piper.onChange = () => {
+    const k = Object.keys(Piper.dl).join(',');
+    if (k && k === busyKeys) { for (const key of Object.keys(Piper.dl)) { const n = document.getElementById('pv-' + key); if (n) n.textContent = piperStatus(Piper.byKey(key)); } return; }
+    busyKeys = k; draw();
+  };
+  sheet('Voci', body, [{ t: 'Fatto' }], { onClose: () => { Piper.onChange = null; Piper.stopTest(); stopSample(); } });
 }
 
 
