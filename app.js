@@ -5,7 +5,7 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const nf = n => Math.round(n).toLocaleString('it-IT');
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const VERSION = '2.4';
+const VERSION = '2.5';
 
 /* ---------- storage ---------- */
 const mem = {};
@@ -1920,7 +1920,21 @@ updateModeUI();
 loadLibrary().then(() => Sync.soon(200));
 if (document.fonts) document.fonts.load('40px Atkinson').then(() => { if (R.book) drawWord(); }).catch(() => { });
 try {
-  if ('serviceWorker' in navigator && location.protocol === 'https:' && window.top === window) navigator.serviceWorker.register('sw.js').catch(() => { });
+  if ('serviceWorker' in navigator && location.protocol === 'https:' && window.top === window) {
+    // new versions arrive by themselves: check at start and when the app comes back, then reload once
+    const had = !!navigator.serviceWorker.controller;
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!had || reloaded) return;
+      const go = () => { if (reloaded) return; reloaded = true; if (R.book) savePos(true); location.reload(); };
+      if (!R.playing) go(); else { toast('C\'è una nuova versione di Parola: si aggiorna appena metti in pausa', 4000); const iv = setInterval(() => { if (!R.playing) { clearInterval(iv); go(); } }, 1000); }
+    });
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => {
+      const check = () => reg.update().catch(() => { });
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
+      setInterval(check, 30 * 60 * 1000);
+    }).catch(() => { });
+  }
 } catch (e) { }
 window.Parola = { dialogueFor, voiceForSpeaker, R, P, openBook, closeBook, importFiles, deleteBook, books: () => BOOKS, play, pause, jump, goTo, Sync, LS, renderLibrary };
 }
