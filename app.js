@@ -5,7 +5,7 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const nf = n => Math.round(n).toLocaleString('it-IT');
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const VERSION = '2.5';
+const VERSION = '2.6';
 
 /* ---------- storage ---------- */
 const mem = {};
@@ -691,9 +691,33 @@ $('ctx').addEventListener('click', e => {
   goTo(+s.dataset.i, { noBack: true });
 });
 
-/* gestures on the word: tap = play/pause, swipe left = previous word, swipe right = next, pinch = size, long press = menu */
+/* gestures on the word: tap = play/pause, pinch = size, long press = menu,
+   drag left/right and hold = scrub back/forward: one word at once, then more and more words while the finger stays
+   on that side (slow at first, faster the longer you hold). Back near the start point = stop; other side = other way. */
 {
   const box = $('wordBox'); const pts = new Map(); let st = null, lp = 0, pinch = null, handled = false;
+  const SCRUB_START = 40, SCRUB_DEAD = 20;
+  let scrub = null; // { dir, t0, timer, wasPlaying }
+  const scrubRate = ms => Math.min(18, 3 * Math.pow(1.6, ms / 1000)); // words per second: 3 → 18 in ~4 s
+  const scrubStep = () => {
+    if (!scrub || !R.book) return;
+    if (scrub.dir) jump(scrub.dir);
+    scrub.timer = setTimeout(scrubStep, scrub.dir ? 1000 / scrubRate(Date.now() - scrub.t0) : 60);
+  };
+  const scrubSet = dx => {
+    const dir = Math.abs(dx) < SCRUB_DEAD ? 0 : dx < 0 ? -1 : 1;
+    if (dir === scrub.dir) return;
+    scrub.dir = dir; scrub.t0 = Date.now();
+    clearTimeout(scrub.timer);
+    if (dir) { jump(dir); scrub.timer = setTimeout(scrubStep, 1000 / scrubRate(0)); }
+  };
+  const scrubStop = () => {
+    if (!scrub) return;
+    clearTimeout(scrub.timer);
+    const was = scrub.wasPlaying; scrub = null;
+    savePos(true);
+    if (was) play();
+  };
   box.addEventListener('pointerdown', e => {
     try { box.setPointerCapture(e.pointerId); } catch (x) { }
     pts.set(e.pointerId, [e.clientX, e.clientY]);
@@ -711,17 +735,27 @@ $('ctx').addEventListener('click', e => {
     if (pinch && pts.size === 2) {
       const [a, b] = [...pts.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
       { const o = P.size; P.size = Math.round(clamp(pinch.s * d / pinch.d, 10, MAXW)); keepWordCentre(o); } applyLayout();
-    } else if (st && Math.abs(e.clientX - st.x) + Math.abs(e.clientY - st.y) > 12) clearTimeout(lp);
+    } else if (scrub) scrubSet(e.clientX - st.x);
+    else if (st && !handled) {
+      const dx = e.clientX - st.x, dy = e.clientY - st.y;
+      if (Math.abs(dx) + Math.abs(dy) > 12) clearTimeout(lp);
+      if (Math.abs(dx) > SCRUB_START && Math.abs(dx) > Math.abs(dy) && R.book) {
+        handled = true;
+        scrub = { dir: 0, t0: 0, timer: 0, wasPlaying: R.playing };
+        if (R.playing) pause();
+        scrubSet(dx);
+      }
+    }
   });
   const end = e => {
     if (!pts.has(e.pointerId)) return;
     pts.delete(e.pointerId); clearTimeout(lp);
+    if (scrub) { scrubStop(); st = null; return; }
     if (pinch) { if (!pts.size) { pinch = null; save(); } return; }
     if (!st || handled) { st = null; return; }
     const dx = e.clientX - st.x, dy = e.clientY - st.y;
     if (e.type === 'pointerup') {
-      if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy)) jump(dx < 0 ? -1 : 1);
-      else if (Math.abs(dx) + Math.abs(dy) < 14) togglePlay();
+      if (Math.abs(dx) + Math.abs(dy) < 14) togglePlay();
     }
     st = null;
   };
