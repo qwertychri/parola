@@ -207,3 +207,30 @@ kbd{flex:none;min-width:8.5em;font:inherit;font-weight:700;font-size:14px;backgr
 .immersive .rtop,.immersive .rbot,.immersive #hint,.immersive .ctx,.immersive #media,.immersive .backpill,.immersive #frames{display:none!important}
 .immersive #spacerBot,.immersive #spacerTop{display:block!important}
 .immersive .stage{cursor:pointer}
+
+/* simple reading: whole pages, controls on tap */
+.simple{position:absolute;inset:0;background:var(--bg);overflow:hidden;transition:background .22s;z-index:4}
+.simple.open{background:var(--panel)}
+.sprobe{position:absolute;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+.spages{position:absolute;inset:0;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;cursor:pointer}
+.spages.wait::after{content:"Caricamento…";position:absolute;inset:0;display:grid;place-items:center;color:var(--dim)}
+.pg{position:absolute;inset:0;background:var(--bg);transform-origin:0 0;overflow:hidden;will-change:transform}
+.pg.slide{transition:transform .26s cubic-bezier(.2,.7,.3,1),border-radius .26s}
+.pg canvas{display:block;width:100%;height:100%}
+.pg .hl{position:absolute;border-radius:5px;background:var(--acc);opacity:.35}
+.stop,.sbot{position:absolute;left:0;right:0;opacity:0;visibility:hidden;transition:opacity .2s,visibility .2s}
+.simple.open .stop,.simple.open .sbot{opacity:1;visibility:visible}
+.stop{top:0;display:flex;align-items:center;gap:4px;padding:calc(6px + env(safe-area-inset-top)) calc(8px + env(safe-area-inset-right)) 6px calc(8px + env(safe-area-inset-left))}
+.stop .gap{flex:1}
+.stop .aa{font-weight:700;font-size:20px}
+.stop .mode{display:flex;align-items:center;gap:4px;border-radius:22px;padding:0 10px 0 16px;font-size:15px}
+.stop .mode svg{width:20px;height:20px}
+.sbot{bottom:0;padding:0 calc(16px + env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) calc(10px + env(safe-area-inset-left))}
+.srun{display:flex;justify-content:center;gap:8px;margin-bottom:4px}
+.srun button{min-width:48px;font-weight:700}
+.srun #sPlay{min-width:132px;white-space:pre}
+.srun #sTts{font-size:14px;min-width:84px}
+.srun #sTts.on{color:var(--acc)}
+#sNum{min-width:78px;font-size:14px}
+.view-simple>:not(.simple):not(.backpill){visibility:hidden}
+.view-simple:not(:has(.simple.open)) .backpill{display:none}

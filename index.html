@@ -108,6 +108,34 @@
       <span id="wLbl"></span>
     </div>
   </footer>
+  <div id="simple" class="simple" hidden>
+    <div id="sProbe" class="sprobe"></div>
+    <div id="sPages" class="spages"></div>
+    <header class="stop">
+      <button class="ib" id="sBack" aria-label="Libreria" title="Libreria"><svg viewBox="0 0 24 24"><path d="M20 12H4M11 5l-7 7 7 7"/></svg></button>
+      <span class="gap"></span>
+      <button class="mode" id="sMode" aria-label="Cambia modalità di lettura" title="Cambia modalità di lettura (T)">Modalità <svg viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg></button>
+      <button class="ib" id="sSearch" aria-label="Cerca" title="Cerca nel libro"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/></svg></button>
+      <button class="ib aa" id="sAa" aria-label="Testo e carattere" title="Testo e carattere">Aa</button>
+      <button class="ib" id="sMore" aria-label="Altro" title="Altro"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.8" class="f"/><circle cx="12" cy="12" r="1.8" class="f"/><circle cx="12" cy="19" r="1.8" class="f"/></svg></button>
+    </header>
+    <footer class="sbot">
+      <div class="srun">
+        <button id="sTts" aria-label="Lettura ad alta voce"></button>
+        <button id="sSlow" aria-label="Più lento">−</button>
+        <button id="sPlay" class="pri"><span id="sPlayT"></span></button>
+        <button id="sFast" aria-label="Più veloce">+</button>
+      </div>
+      <div class="bar">
+        <button class="ib" id="sToc" aria-label="Capitoli" title="Capitoli e Vai a %"><svg viewBox="0 0 24 24"><path d="M3 6h13M3 12h13M3 18h13M20 6h1M20 12h1M20 18h1"/></svg></button>
+        <div class="track">
+          <input id="sSeek" type="range" min="0" max="100" value="0" aria-label="Pagina">
+          <button id="sDot" class="dot" hidden aria-label="Torna dove eri"></button>
+        </div>
+        <span id="sNum"></span>
+      </div>
+    </footer>
+  </div>
   <div id="back" class="backpill" hidden></div>
 </div>
 
@@ -121,6 +149,7 @@
 <script src="md5.js"></script>
 <script src="epub.js"></script>
 <script src="piper.js"></script>
+<script src="pages.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

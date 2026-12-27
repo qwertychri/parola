@@ -5,7 +5,7 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const nf = n => Math.round(n).toLocaleString('it-IT');
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const VERSION = '2.5';
+const VERSION = '2.6';
 
 /* ---------- storage ---------- */
 const mem = {};
@@ -49,7 +49,7 @@ const dbDelPrefix = (s, p) => idb(s, 'readwrite', st => st.delete(IDBKeyRange.bo
 
 /* ---------- prefs ---------- */
 const DEF = { wpm: 300, size: 56, wordFont: 0, ctxFont: 1, ctxSize: 20, ctxLh: 1.5, ctxMar: 24, ctxJust: false, bg: 0, accent: 0, pause: 3, smart: true, ramp: true, pivot: true,
-  imgSec: 6, imgPause: false, hideBtn: false, resumeBack: 5, textMode: false, view: '', textCol: 0, guides: true, tts: false, ttsLang: 'auto', voice_it: '', voice_en: '', sizeChosen: false, fitLong: false, mvOn: false, mvChars: false, mailTo: '' };
+  imgSec: 6, imgPause: false, hideBtn: false, resumeBack: 5, textMode: false, view: '', sSize: 22, sLh: 1.45, sMar: 32, sJust: true, sFont: 1, textCol: 0, guides: true, tts: false, ttsLang: 'auto', voice_it: '', voice_en: '', sizeChosen: false, fitLong: false, mvOn: false, mvChars: false, mailTo: '' };
 const P = Object.assign({}, DEF, LS.get('prefs', {}));
 const save = () => LS.set('prefs', P);
 
@@ -90,6 +90,7 @@ function applyTheme() {
   r.setProperty('--mar', P.ctxMar + 'px');
   r.setProperty('--cal', P.ctxJust ? 'justify' : 'left');
   if (R.book) drawWord();
+  Simple.restyle();
 }
 
 /* ---------- ui helpers ---------- */
@@ -364,7 +365,7 @@ async function openBook(meta) {
   R.book = { title: meta.title, language: meta.language, words: data.words, flags: data.flags instanceof Uint8Array ? data.flags : new Uint8Array(data.flags), chapters: data.chapters, images: data.images || [] };
   R.meta = meta;
   const p = LS.get('p_' + meta.id, 0);
-  R.pos = clamp(p > 0 ? p - P.resumeBack : 0, 0, R.book.words.length - 1);
+  R.pos = clamp(p > 0 ? p - (simpleOn() ? 0 : P.resumeBack) : 0, 0, R.book.words.length - 1);
   R.back = LS.get('back_' + meta.id, null);
   R.imgK = -1; R.closedK = -1; R.ctxA = -1; R.ctxB = -1;
   meta.lastRead = Date.now(); dbPut('books', meta.id, meta).catch(() => { });
@@ -375,12 +376,13 @@ async function openBook(meta) {
   updateModeUI();
   try { await document.fonts.load('40px ' + FACES[P.wordFont][1].split(',')[0]); } catch (e) { }
   showWord();
-  if (!P.sizeChosen) chooseSizeFirst();
+  if (!P.sizeChosen && !simpleOn()) chooseSizeFirst();
 }
 function closeBook() {
   if (R.immersive) setImmersive(false);
   pause(); savePos(true);
   R.book = null;
+  Simple.close();
   Sync.soon(300);
   $('reader').hidden = true; $('lib').hidden = false;
   renderLibrary();
@@ -410,7 +412,7 @@ function pivotIndex(w) {
   return idx;
 }
 function drawWord() {
-  if (!R.book) return;
+  if (!R.book || simpleOn()) return;
   const w = W.clientWidth || window.innerWidth, size = P.size, h = Math.round(size * 2.2);
   const dpr = Math.max(0.25, Math.min(window.devicePixelRatio || 1, Math.sqrt(16e6 / Math.max(1, w * h))));
   if (W.width !== Math.round(w * dpr) || W.height !== Math.round(h * dpr)) { W.width = Math.round(w * dpr); W.height = Math.round(h * dpr); W.style.height = h + 'px'; }
@@ -457,7 +459,7 @@ function showWord() {
   $('pPct').textContent = Math.floor(R.pos / Math.max(1, n - 1) * 100) + '%';
   $('pLeft').textContent = '−' + fmtMin((b - R.pos) / P.wpm);
   placeDot(a, b);
-  checkImage();
+  if (simpleOn()) Simple.word(); else checkImage();
   if (ctxVisible()) renderCtx();
   savePos();
 }
@@ -556,16 +558,18 @@ function play() {
   showWord();
   startEngine();
 }
+function addStats(words, ms) {
+  if (words <= 0 || ms <= 0) return;
+  const st = LS.get('stats', { days: {}, words: 0, ms: 0 });
+  st.days[today()] = (st.days[today()] || 0) + words; st.words += words; st.ms += ms;
+  LS.set('stats', st);
+}
 function pause() {
   if (!R.playing) return;
   stopEngine();
   setPlaying(false);
   const ms = Date.now() - R.playStart;
-  if (R.wordsRead > 0 && ms > 0) {
-    const st = LS.get('stats', { days: {}, words: 0, ms: 0 });
-    st.days[today()] = (st.days[today()] || 0) + R.wordsRead; st.words += R.wordsRead; st.ms += ms;
-    LS.set('stats', st);
-  }
+  addStats(R.wordsRead, ms);
   R.wordsRead = 0;
   savePos(true);
   showWord();
@@ -643,10 +647,11 @@ function closeFull() { $('full').hidden = true; if (R.fullWasPlaying) play(); }
 }
 
 /* surrounding text */
-const VIEWS = [['auto', 'Parola, e testo intorno quando è in pausa'], ['both', 'Parola e testo, sempre'], ['word', 'Solo la parola'], ['text', 'Solo il testo']];
+const VIEWS = [['auto', 'Parola, e testo intorno quando è in pausa'], ['both', 'Parola e testo, sempre'], ['word', 'Solo la parola'], ['text', 'Solo il testo'], ['simple', 'Lettura semplice: pagine da sfogliare']];
 const viewMode = () => P.view || (P.textMode ? 'both' : 'auto');
 const ctxVisible = () => !!R.book && (!!L.editing || viewMode() === 'both' || viewMode() === 'text' || (viewMode() === 'auto' && !R.playing));
 const wordVisible = () => !!L.editing || viewMode() !== 'text';
+const simpleOn = () => viewMode() === 'simple' && !R.immersive;
 function updateModeUI() {
   const r = $('reader');
   r.classList.toggle('reader-ctx', ctxVisible());
@@ -661,6 +666,7 @@ function updateModeUI() {
   $('wpm').value = P.wpm;
   $('wLbl').textContent = P.wpm + ' parole/min';
   if (ctxVisible()) renderCtx(true);
+  Simple.update();
 }
 function renderCtx(force) {
   const B = R.book, n = B.words.length, box = $('ctx');
@@ -743,16 +749,17 @@ function bookLang() {
   const l = (R.book && R.book.language || '').slice(0, 2);
   return l === 'en' ? 'en' : l === 'it' ? 'it' : (l || 'it');
 }
-function wordMenu() {
+function wordMenu(at) {
   if (!R.book) return;
   pause();
-  const w = cleanWord(R.book.words[R.pos] || ''); if (!w) return;
+  if (at === undefined) at = R.pos;
+  const w = cleanWord(R.book.words[at] || ''); if (!w) return;
   const lang = bookLang(), wl = lang === 'en' ? 'en' : 'it';
   const list = el('div', { class: 'list' },
     R.immersive ? el('button', { text: 'Esci dalla modalità immersione', onclick: () => { m.close(); setImmersive(false); } }) : null,
-    el('button', { text: 'Aggiungi segnalibro qui', onclick: () => { m.close(); addBookmark(); } }),
+    el('button', { text: 'Aggiungi segnalibro qui', onclick: () => { m.close(); addBookmark(null, at); } }),
     el('button', { text: 'Copia la parola', onclick: () => { copy(w); m.close(); } }),
-    el('button', { text: 'Copia la frase', onclick: () => { copy(sentenceAround(R.pos)); m.close(); } }),
+    el('button', { text: 'Copia la frase', onclick: () => { copy(sentenceAround(at)); m.close(); } }),
     el('a', { class: 'row', href: `https://${wl}.wiktionary.org/wiki/${encodeURIComponent(w.toLowerCase())}`, target: '_blank', rel: 'noopener', text: 'Significato (Wikizionario)' }),
     el('a', { class: 'row', href: `https://translate.google.com/?sl=auto&tl=${lang === 'it' ? 'en' : 'it'}&text=${encodeURIComponent(w)}&op=translate`, target: '_blank', rel: 'noopener', text: 'Traduci' }));
   const m = sheet('«' + w + '»', list);
@@ -803,8 +810,8 @@ function searchSheet() {
   setTimeout(() => inp.focus(), 50);
 }
 const marksOf = () => LS.get('m_' + R.meta.id, []);
-function addBookmark(after) {
-  const at = R.pos;
+function addBookmark(after, at) {
+  if (at === undefined) at = R.pos;
   askText('Segnalibro', '', 'Nota (facoltativa)', note => {
     const m = marksOf(); m.push({ pos: at, note, t: Date.now() }); m.sort((a, b) => a.pos - b.pos);
     LS.set('m_' + R.meta.id, m); toast('Segnalibro aggiunto'); if (after) after();
@@ -832,6 +839,7 @@ function marksSheet() {
   const s = sheet('Segnalibri', body);
 }
 function aaSheet() {
+  if (simpleOn()) { simpleAa(); return; }
   const fonts = FACES.map(f => f[0]);
   pause();
   const body = el('div', null,
@@ -1802,6 +1810,89 @@ function setImmersive(on) {
   document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && R.immersive && matchMedia('(hover: hover) and (pointer: fine)').matches) setImmersive(false); });
 }
 
+/* ---------- simple reading: whole pages; the controls come with a tap ---------- */
+const Simple = (() => {
+  const box = $('simple');
+  let open = false, seeking = false, redo = 0;
+  const pages = Pages.create({
+    host: $('sPages'), probe: $('sProbe'),
+    style: () => ({ size: P.sSize, lh: P.sLh, margin: P.sMar, justify: P.sJust, font: FACES[P.sFont][1], ui: FACES[0][1], ink: P.textCol ? C.word : blend(C.bg, C.ink, 0.85), head: P.textCol ? C.word : C.ink, dim: blend(C.bg, C.ink, 0.75) }),
+    blob: path => dbGet('blobs', R.meta.id + '|' + path),
+    url: path => imgURL(path),
+    onTurn(first, words, ms) {
+      // count pages read by eye, not the ones only leafed through
+      if (!R.playing && ms > words * 40 && ms < 300000) addStats(words, ms);
+      goTo(first, { noBack: true });
+    },
+    onTap: () => controls(!open),
+    onHold: w => wordMenu(w),
+    onImage: async path => { const u = await imgURL(path); if (u) { $('mImg').src = u; openFull(); } },
+    onChange: () => labels()
+  });
+  function labels() {
+    if (seeking || !pages.ready) return;
+    const n = pages.count, sk = $('sSeek'), d = $('sDot');
+    sk.max = Math.max(1, n - 1); sk.value = pages.page;
+    $('sNum').textContent = (pages.page + 1) + '/' + n;
+    const back = R.back == null || !R.book || R.back >= R.book.words.length ? -1 : pages.pageOf(R.back);
+    d.hidden = back < 0 || back === pages.page;
+    if (!d.hidden) d.style.left = `calc(11px + (100% - 22px) * ${(back / Math.max(1, n - 1)).toFixed(4)})`;
+  }
+  function controls(on) { open = on; box.classList.toggle('open', on); pages.setControls(on); labels(); }
+  function update() {
+    const on = !!R.book && simpleOn();
+    box.hidden = !on;
+    $('reader').classList.toggle('view-simple', on);
+    if (!on) { pages.setActive(false); return; }
+    $('sPlayT').textContent = (R.playing ? '❚❚  ' : '▶  ') + P.wpm + '/min';
+    $('sPlay').setAttribute('aria-label', R.playing ? 'Ferma' : 'Avvia la lettura automatica');
+    $('sTts').classList.toggle('on', P.tts); $('sTts').textContent = P.tts ? 'Voce sì' : 'Voce no';
+    pages.setActive(true);
+    pages.setBook(R.book, R.pos);
+    labels();
+  }
+  const sk = $('sSeek');
+  sk.addEventListener('input', () => { if (!seeking) { seeking = true; pause(); } pages.peek(+sk.value); $('sNum').textContent = (+sk.value + 1) + '/' + pages.count; });
+  sk.addEventListener('change', () => { seeking = false; goTo(pages.firstWord(+sk.value)); labels(); });
+  $('sDot').onclick = () => { $('dot').click(); labels(); };
+  $('sPlay').onclick = () => { togglePlay(); if (R.playing) controls(false); };
+  $('sTts').onclick = () => $('rTts').click();
+  $('sSlow').onclick = () => setWpm(P.wpm - 10);
+  $('sFast').onclick = () => setWpm(P.wpm + 10);
+  $('sBack').onclick = () => closeBook();
+  $('sToc').onclick = () => tocSheet();
+  $('sSearch').onclick = () => searchSheet();
+  $('sMode').onclick = () => viewSheet();
+  $('sAa').onclick = () => aaSheet();
+  $('sMore').onclick = () => simpleMore();
+  return {
+    update, controls, pages,
+    word() { pages.setPos(R.pos, R.playing); labels(); },
+    close() { controls(false); pages.setActive(false); pages.setBook(null); box.hidden = true; },
+    restyle() { clearTimeout(redo); redo = setTimeout(() => { if (R.book && simpleOn()) pages.rebuild(); }, 90); },
+    turn: d => pages.turn(d)
+  };
+})();
+function simpleMore() {
+  const go = fn => () => { m.close(); fn(); };
+  const m = sheet('Altro', el('div', { class: 'list' },
+    el('button', { text: 'Segnalibri', onclick: go(marksSheet) }),
+    el('button', { text: P.tts ? 'Spegni la voce' : 'Leggi ad alta voce', onclick: go(() => $('rTts').click()) }),
+    el('button', { text: 'Scegli la voce', onclick: go(voicesSheet) }),
+    el('button', { text: 'Colori', onclick: go(colorsSheet) }),
+    el('button', { text: 'Immersione: solo la parola, nient\'altro', onclick: go(() => setImmersive(true)) }),
+    el('button', { text: 'Impostazioni', onclick: go(settingsSheet) })));
+}
+function simpleAa() {
+  const set = (k, v) => { P[k] = v; save(); Simple.restyle(); };
+  sheet('Testo e carattere', el('div', null,
+    slider('Dimensione', 12, 60, 1, P.sSize, v => v + ' px', v => set('sSize', v)),
+    slider('Interlinea', 1, 2, 0.05, P.sLh, v => v.toFixed(2).replace('.', ','), v => set('sLh', v)),
+    slider('Margini', 8, 120, 4, P.sMar, v => v + ' px', v => set('sMar', v)),
+    seg('Allineamento', ['A sinistra', 'Giustificato'], P.sJust ? 1 : 0, i => set('sJust', i === 1)),
+    seg('Carattere', FACES.map(f => f[0]), P.sFont, i => set('sFont', i))), [{ t: 'Fatto' }], { clear: true });
+}
+
 /* wiring */
 $('bSync').onclick = accountSheet;
 $('bImport').onclick = () => $('file').click();
@@ -1815,7 +1906,12 @@ $('rBack').onclick = closeBook;
 $('rToc').onclick = tocSheet;
 $('rSearch').onclick = searchSheet;
 $('rMarks').onclick = marksSheet;
-function setView(v) { P.view = v; P.textMode = v === 'both' || v === 'text'; save(); R.ctxA = -1; updateModeUI(); showWord(); }
+function setView(v) {
+  if (L.editing) toggleEdit();
+  if (v === 'simple') { hideImage(); if (viewMode() !== 'simple') Simple.controls(false); }
+  P.view = v; P.textMode = v === 'both' || v === 'text'; save(); R.ctxA = -1; updateModeUI(); applyLayout(); showWord();
+  if (v === 'simple') hintOnce('Scorri per girare pagina · tocca al centro per i comandi');
+}
 function viewSheet() {
   const cur = viewMode();
   const m = sheet('Cosa mostrare', el('div', { class: 'list' }, VIEWS.map(([k, t]) => el('button', { class: k === cur ? 'cur' : '', text: t, onclick: () => { m.close(); setView(k); } })),
@@ -1880,11 +1976,13 @@ document.addEventListener('keydown', e => {
     c: tocSheet, f: searchSheet, '/': searchSheet, b: marksSheet, m: () => { pause(); addBookmark(); }, t: () => { const i = VIEWS.findIndex(v => v[0] === viewMode()); setView(VIEWS[(i + 1) % VIEWS.length][0]); toast(VIEWS[(i + 1) % VIEWS.length][1]); }, v: () => $('rTts').click(),
     a: aaSheet, s: settingsSheet, '?': keysSheet, Escape: closeBook, '+': () => resizeSel('w', 1), '=': () => resizeSel('w', 1), '-': () => resizeSel('w', -1), d: toggleEdit, i: () => setImmersive(true)
   };
+  if (simpleOn()) Object.assign(acts, { ArrowLeft: () => Simple.turn(-1), ArrowRight: () => Simple.turn(1), PageUp: () => Simple.turn(-1), PageDown: () => Simple.turn(1),
+    '+': () => { P.sSize = Math.min(60, P.sSize + 1); save(); Simple.restyle(); }, '-': () => { P.sSize = Math.max(12, P.sSize - 1); save(); Simple.restyle(); }, d: () => { } }), acts['='] = acts['+'];
   if (acts[k]) { e.preventDefault(); acts[k](); }
 });
 const KEYS = [['Spazio', 'Avvia / pausa'], ['← →', 'Una parola indietro / avanti'], ['Maiusc + ← →', '10 parole indietro / avanti'], ['Pag ↑ / Pag ↓', '100 parole indietro / avanti'],
   ['Home o ⌫', 'Inizio della frase'], ['↑ ↓', 'Velocità ±10 (con Maiusc ±50)'], ['+ −', 'Parola più grande / più piccola'], ['D', 'Disponi: sposta e ingrandisci parola e testo'], ['In «Disponi»: frecce', 'Sposta (Maiusc: di più) · Tab cambia parola/testo'], ['In «Disponi»: Alt + frecce', 'Allarga / stringi il riquadro'], ['In «Disponi»: + −', 'Ingrandisci / rimpicciolisci'], ['C', 'Capitoli e Vai a %'], ['F o /', 'Cerca nel libro'],
-  ['B', 'Segnalibri'], ['M', 'Nuovo segnalibro qui'], ['T', 'Cambia cosa mostrare (parola, testo, tutti e due)'], ['I', 'Immersione: solo la parola (Esc per uscire)'], ['V', 'Voce sì / no'], ['A', 'Testo e carattere'], ['S', 'Impostazioni'], ['Esc', 'Torna alla libreria'], ['?', 'Questa lista']];
+  ['B', 'Segnalibri'], ['M', 'Nuovo segnalibro qui'], ['T', 'Cambia modalità (parola, testo, tutti e due, lettura semplice)'], ['In «Lettura semplice»: ← →', 'Pagina indietro / avanti'], ['I', 'Immersione: solo la parola (Esc per uscire)'], ['V', 'Voce sì / no'], ['A', 'Testo e carattere'], ['S', 'Impostazioni'], ['Esc', 'Torna alla libreria'], ['?', 'Questa lista']];
 function keysSheet() {
   sheet('Tasti rapidi', el('div', { class: 'list' }, KEYS.map(([k, d]) => el('div', { class: 'row' }, el('kbd', { text: k }), el('span', { text: d })))),
     [{ t: 'Chiudi' }]);
@@ -1912,7 +2010,7 @@ $('bInstall').onclick = async () => { if (!installEvt) return; installEvt.prompt
 document.addEventListener('visibilitychange', () => { if (document.hidden) { pause(); savePos(true); } });
 window.addEventListener('pagehide', () => savePos(true));
 let rsT = 0;
-window.addEventListener('resize', () => { clearTimeout(rsT); rsT = setTimeout(() => { if (R.book) { drawWord(); if (ctxVisible()) renderCtx(true); } }, 80); });
+window.addEventListener('resize', () => { clearTimeout(rsT); rsT = setTimeout(() => { if (R.book) { drawWord(); if (ctxVisible()) renderCtx(true); Simple.restyle(); } }, 80); });
 
 applyTheme();
 applyLayout();
@@ -1936,5 +2034,5 @@ try {
     }).catch(() => { });
   }
 } catch (e) { }
-window.Parola = { dialogueFor, voiceForSpeaker, R, P, openBook, closeBook, importFiles, deleteBook, books: () => BOOKS, play, pause, jump, goTo, Sync, LS, renderLibrary };
+window.Parola = { Simple, setView, dialogueFor, voiceForSpeaker, R, P, openBook, closeBook, importFiles, deleteBook, books: () => BOOKS, play, pause, jump, goTo, Sync, LS, renderLibrary };
 }
