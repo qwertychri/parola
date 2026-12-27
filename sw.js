@@ -1,7 +1,7 @@
 /* Parola: keeps the app available offline. */
-const CACHE = 'parola-v19';
+const CACHE = 'parola-v20';
 const MUSIC = 'parola-music-v1'; // the pieces never change: each is downloaded once, when it is first played
-const FILES = ['./', 'index.html', 'style.css', 'md5.js', 'piper.js', 'piper-worker.js', 'music.js', 'epub.js', 'pages.js', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
+const FILES = ['./', 'index.html', 'style.css', 'md5.js', 'piper.js', 'piper-worker.js', 'music.js', 'epub.js', 'pages.js', 'app.js', 'icons.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
   'fonts/regular.ttf', 'fonts/bold.ttf', 'fonts/literata-r.ttf', 'fonts/literata-b.ttf', 'fonts/merriweather-r.ttf', 'fonts/merriweather-b.ttf',
   'fonts/sourceserif-r.ttf', 'fonts/sourceserif-b.ttf', 'fonts/lexend-r.ttf', 'fonts/lexend-b.ttf'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())); });
