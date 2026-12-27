@@ -234,3 +234,8 @@ kbd{flex:none;min-width:8.5em;font:inherit;font-weight:700;font-size:14px;backgr
 #sNum{min-width:78px;font-size:14px}
 .view-simple>:not(.simple):not(.backpill){visibility:hidden}
 .view-simple:not(:has(.simple.open)) .backpill{display:none}
+
+/* background music */
+.mrow .mmark{width:24px;text-align:center;color:var(--acc);font-weight:700;flex:none}
+.mrow .mname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.mown{display:flex;align-items:center}.mown .mrow{background:transparent;text-align:left;border-radius:10px;padding:10px 8px;display:flex;gap:10px;align-items:center;min-height:48px;flex:1;min-width:0}

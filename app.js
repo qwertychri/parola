@@ -5,7 +5,7 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const nf = n => Math.round(n).toLocaleString('it-IT');
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const VERSION = '2.6';
+const VERSION = '2.7';
 
 /* ---------- storage ---------- */
 const mem = {};
@@ -370,6 +370,7 @@ async function openBook(meta) {
   R.imgK = -1; R.closedK = -1; R.ctxA = -1; R.ctxB = -1;
   meta.lastRead = Date.now(); dbPut('books', meta.id, meta).catch(() => { });
   $('lib').hidden = true; $('reader').hidden = false;
+  Music.open(simpleOn());
   $('rTitle').textContent = meta.title;
   $('media').hidden = true;
   hintText = '';
@@ -382,6 +383,7 @@ function closeBook() {
   if (R.immersive) setImmersive(false);
   pause(); savePos(true);
   R.book = null;
+  Music.close();
   Simple.close();
   Sync.soon(300);
   $('reader').hidden = true; $('lib').hidden = false;
@@ -542,6 +544,7 @@ function setPlaying(on) {
   $('bPlay').setAttribute('aria-label', on ? 'Pausa' : 'Avvia');
   $('reader').classList.toggle('reading', on);
   updateModeUI();
+  Music.reading(on, P.tts);
   try {
     if (on && navigator.wakeLock && !wakeLock) navigator.wakeLock.request('screen').then(l => { wakeLock = l; l.addEventListener('release', () => { wakeLock = null; }); }).catch(() => { });
     if (!on && wakeLock) { wakeLock.release(); wakeLock = null; }
@@ -662,6 +665,7 @@ function updateModeUI() {
   r.classList.toggle('view-text', vm === 'text' && !L.editing);
   $('rText').classList.toggle('on', vm !== 'auto');
   $('rTts').classList.toggle('on', P.tts);
+  if (R.book) Music.pages(simpleOn());
   $('hint').textContent = R.book && !R.playing ? (matchMedia('(hover: hover) and (pointer: fine)').matches ? 'Clicca la parola o premi Spazio per iniziare · ← → una parola · ? per tutti i tasti' : 'Tocca la parola per iniziare · scorri a sinistra o a destra di una parola · tieni premuto per il menu') : '';
   $('wpm').value = P.wpm;
   $('wLbl').textContent = P.wpm + ' parole/min';
@@ -893,6 +897,46 @@ function feedbackSheet() {
   draw();
   sheet('Feedback e richieste', body);
 }
+/* ---------- background music ---------- */
+function musicSheet() {
+  const body = el('div');
+  let marks = {}, power = null;
+  const update = () => {
+    const on = Music.S.on && Music.sounding(), cur = Music.current(), ids = Music.chosen();
+    power.textContent = on ? '❚❚  Ferma' : '▶  Suona'; power.classList.toggle('on', !on);
+    for (const id in marks) { marks[id].textContent = id === cur ? '♪' : ids.includes(id) ? '✓' : ''; marks[id].closest('.mrow').setAttribute('aria-pressed', ids.includes(id)); }
+  };
+  const draw = () => {
+    const S = Music.S; body.innerHTML = ''; marks = {};
+    power = el('button', { onclick: () => Music.setOn(!(Music.S.on && Music.sounding())) });
+    body.append(el('div', { class: 'seg' }, power), seg('', ['Un brano che si ripete', 'Playlist'], S.playlist ? 1 : 0, i => { Music.set('playlist', i === 1); draw(); }));
+    if (S.playlist) body.append(el('p', { class: 'note', text: 'I brani con la spunta suonano uno dopo l\'altro.' }));
+    const list = el('div', { class: 'list' });
+    for (const t of Music.tracks()) {
+      marks[t.id] = el('span', { class: 'mmark' });
+      const row = el('button', { class: 'mrow', onclick: () => { Music.tap(t.id); update(); } }, marks[t.id], el('span', { class: 'mname' }, t.name, el('span', { class: 'sub', text: t.about })));
+      list.append(t.blob ? el('div', { class: 'mown' }, row, el('button', { class: 'ib', 'aria-label': 'Togli ' + t.name, text: '✕', onclick: () => confirmSheet('Togliere «' + t.name + '»?', 'Lo tolgo solo da Parola: il file originale resta.', 'Togli', () => { Music.remove(t.id).then(draw); }) })) : row);
+    }
+    const pick = el('input', { type: 'file', accept: 'audio/*,.mp3,.m4a,.aac,.wav', multiple: true, hidden: true });
+    pick.onchange = async () => {
+      let bad = 0; const added = [];
+      for (const f of [...pick.files]) try { added.push(await Music.add(f)); } catch (e) { bad++; }
+      if (bad) toast(bad === 1 ? 'Un file non si può suonare qui.' : bad + ' file non si possono suonare qui.', 4000);
+      if (Music.S.playlist) added.forEach(Music.tap); else if (added.length) Music.tap(added[0]);
+      draw();
+    };
+    body.append(list, pick, el('div', { class: 'seg' }, el('button', { text: '＋ Aggiungi un tuo brano', onclick: () => pick.click() })));
+    if (S.playlist) body.append(check('Ordine casuale', S.shuffle, v => Music.set('shuffle', v)));
+    body.append(slider('Volume', 0, 100, 5, S.vol, v => v + '%', v => Music.set('vol', v)), slider('Volume sotto la voce', 0, 100, 5, S.voiceVol, v => v + '%', v => Music.set('voiceVol', v)),
+      check('Continua anche quando la lettura è in pausa', S.always, v => Music.set('always', v)));
+    update();
+  };
+  draw();
+  Music.onChange = () => { musicButton(); update(); };
+  Music.loaded.then(draw);
+  sheet('Musica di sottofondo', body, [{ t: 'Fatto' }], { clear: true, onClose: () => { Music.onChange = musicButton; } });
+}
+function musicButton() { $('rMusic').classList.toggle('on', Music.S.on); }
 function settingsSheet() {
   pause();
   const body = el('div', null,
@@ -912,7 +956,7 @@ function settingsSheet() {
     seg('Lingua della voce', ['Automatica', 'Italiano', 'Inglese'], ['auto', 'it', 'en'].indexOf(P.ttsLang), i => { P.ttsLang = ['auto', 'it', 'en'][i]; save(); }),
     el('button', { text: 'Scegli la voce…', onclick: voicesSheet }),
     el('h4', { text: 'Altro' }),
-    el('div', { class: 'seg' }, el('button', { text: 'Colori…', onclick: colorsSheet }), el('button', { text: 'Feedback e richieste…', onclick: feedbackSheet })),
+    el('div', { class: 'seg' }, Music.ok ? el('button', { text: '♪ Musica di sottofondo…', onclick: musicSheet }) : null, el('button', { text: 'Colori…', onclick: colorsSheet }), el('button', { text: 'Feedback e richieste…', onclick: feedbackSheet })),
     el('p', { class: 'note', text: `Parola web ${VERSION}. I libri sono salvati solo in questo browser, su questo dispositivo.` }));
   sheet('Impostazioni', body, [{ t: 'Fatto' }]);
 }
@@ -1879,6 +1923,7 @@ function simpleMore() {
     el('button', { text: 'Segnalibri', onclick: go(marksSheet) }),
     el('button', { text: P.tts ? 'Spegni la voce' : 'Leggi ad alta voce', onclick: go(() => $('rTts').click()) }),
     el('button', { text: 'Scegli la voce', onclick: go(voicesSheet) }),
+    Music.ok ? el('button', { text: 'Musica di sottofondo' + (Music.S.on ? ' (accesa)' : ''), onclick: go(musicSheet) }) : null,
     el('button', { text: 'Colori', onclick: go(colorsSheet) }),
     el('button', { text: 'Immersione: solo la parola, nient\'altro', onclick: go(() => setImmersive(true)) }),
     el('button', { text: 'Impostazioni', onclick: go(settingsSheet) })));
@@ -1923,15 +1968,21 @@ $('rTts').onclick = () => {
   const was = R.playing; if (was) stopEngine();
   P.tts = !P.tts; save(); updateModeUI();
   toast(P.tts ? 'Lettura ad alta voce attiva' : 'Voce spenta');
-  if (was) startEngine();
+  if (was) { startEngine(); Music.reading(true, P.tts); }
 };
 $('rSet').onclick = settingsSheet;
+$('rMusic').onclick = musicSheet;
+if (!Music.ok) $('rMusic').hidden = true;
+Music.onChange = musicButton;
+Music.onError = m => toast(m, 4000);
+musicButton();
 $('rMore').onclick = () => {
   pause();
   const go = id => () => { m.close(); $(id).click(); };
   const m = sheet('Altro', el('div', { class: 'list' },
     el('button', { text: 'Cerca nel libro', onclick: go('rSearch') }),
     el('button', { text: 'Segnalibri', onclick: go('rMarks') }),
+    Music.ok ? el('button', { text: 'Musica di sottofondo' + (Music.S.on ? ' (accesa)' : ''), onclick: go('rMusic') }) : null,
     el('button', { text: 'Cosa mostrare: ' + VIEWS.find(v => v[0] === viewMode())[1].toLowerCase(), onclick: go('rText') }),
     el('button', { text: viewMode() === 'text' ? 'Mostra di nuovo la parola' : 'Nascondi la parola, lascia il testo', onclick: () => { m.close(); setView(viewMode() === 'text' ? 'both' : 'text'); } }),
     el('button', { text: 'Disponi parola e testo', onclick: go('rLayout') }),
@@ -1974,13 +2025,13 @@ document.addEventListener('keydown', e => {
     ArrowUp: () => setWpm(P.wpm + (e.shiftKey ? 50 : 10)), ArrowDown: () => setWpm(P.wpm - (e.shiftKey ? 50 : 10)),
     PageUp: () => jump(-100), PageDown: () => jump(100), Home: sentenceStart, Backspace: sentenceStart,
     c: tocSheet, f: searchSheet, '/': searchSheet, b: marksSheet, m: () => { pause(); addBookmark(); }, t: () => { const i = VIEWS.findIndex(v => v[0] === viewMode()); setView(VIEWS[(i + 1) % VIEWS.length][0]); toast(VIEWS[(i + 1) % VIEWS.length][1]); }, v: () => $('rTts').click(),
-    a: aaSheet, s: settingsSheet, '?': keysSheet, Escape: closeBook, '+': () => resizeSel('w', 1), '=': () => resizeSel('w', 1), '-': () => resizeSel('w', -1), d: toggleEdit, i: () => setImmersive(true)
+    a: aaSheet, s: settingsSheet, u: musicSheet, '?': keysSheet, Escape: closeBook, '+': () => resizeSel('w', 1), '=': () => resizeSel('w', 1), '-': () => resizeSel('w', -1), d: toggleEdit, i: () => setImmersive(true)
   };
   if (simpleOn()) Object.assign(acts, { ArrowLeft: () => Simple.turn(-1), ArrowRight: () => Simple.turn(1), PageUp: () => Simple.turn(-1), PageDown: () => Simple.turn(1),
     '+': () => { P.sSize = Math.min(60, P.sSize + 1); save(); Simple.restyle(); }, '-': () => { P.sSize = Math.max(12, P.sSize - 1); save(); Simple.restyle(); }, d: () => { } }), acts['='] = acts['+'];
   if (acts[k]) { e.preventDefault(); acts[k](); }
 });
-const KEYS = [['Spazio', 'Avvia / pausa'], ['← →', 'Una parola indietro / avanti'], ['Maiusc + ← →', '10 parole indietro / avanti'], ['Pag ↑ / Pag ↓', '100 parole indietro / avanti'],
+const KEYS = [['Spazio', 'Avvia / pausa'], ['U', 'Musica di sottofondo'], ['← →', 'Una parola indietro / avanti'], ['Maiusc + ← →', '10 parole indietro / avanti'], ['Pag ↑ / Pag ↓', '100 parole indietro / avanti'],
   ['Home o ⌫', 'Inizio della frase'], ['↑ ↓', 'Velocità ±10 (con Maiusc ±50)'], ['+ −', 'Parola più grande / più piccola'], ['D', 'Disponi: sposta e ingrandisci parola e testo'], ['In «Disponi»: frecce', 'Sposta (Maiusc: di più) · Tab cambia parola/testo'], ['In «Disponi»: Alt + frecce', 'Allarga / stringi il riquadro'], ['In «Disponi»: + −', 'Ingrandisci / rimpicciolisci'], ['C', 'Capitoli e Vai a %'], ['F o /', 'Cerca nel libro'],
   ['B', 'Segnalibri'], ['M', 'Nuovo segnalibro qui'], ['T', 'Cambia modalità (parola, testo, tutti e due, lettura semplice)'], ['In «Lettura semplice»: ← →', 'Pagina indietro / avanti'], ['I', 'Immersione: solo la parola (Esc per uscire)'], ['V', 'Voce sì / no'], ['A', 'Testo e carattere'], ['S', 'Impostazioni'], ['Esc', 'Torna alla libreria'], ['?', 'Questa lista']];
 function keysSheet() {
