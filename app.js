@@ -5,7 +5,7 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const nf = n => Math.round(n).toLocaleString('it-IT');
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const VERSION = '2.5';
+const VERSION = '2.8';
 
 /* ---------- storage ---------- */
 const mem = {};
@@ -48,9 +48,11 @@ const dbAll = s => idb(s, 'readonly', st => st.getAll());
 const dbDelPrefix = (s, p) => idb(s, 'readwrite', st => st.delete(IDBKeyRange.bound(p, p + '￿')));
 
 /* ---------- prefs ---------- */
-const DEF = { wpm: 300, size: 56, wordFont: 0, ctxFont: 1, ctxSize: 20, ctxLh: 1.5, ctxMar: 24, ctxJust: false, bg: 0, accent: 0, pause: 3, smart: true, ramp: true, pivot: true,
-  imgSec: 6, imgPause: false, hideBtn: false, resumeBack: 5, textMode: false, view: '', textCol: 0, guides: true, tts: false, ttsLang: 'auto', voice_it: '', voice_en: '', sizeChosen: false, fitLong: false, mvOn: false, mvChars: false, mailTo: '' };
+const DEF = { wpm: 300, size: 56, wordFont: 0, ctxFont: 1, ctxSize: 20, ctxLh: 1.5, ctxMar: 24, ctxJust: false, bg: 0, accent: 0, pause: 3, ramp: true, pivot: true,
+  imgSec: 6, imgPause: false, hideBtn: false, resumeBack: 5, textMode: false, view: '', sSize: 22, sLh: 1.45, sMar: 32, sJust: true, sFont: 1, textCol: 0, guides: true, dim: 0, tts: false, ttsLang: 'auto', voice_it: '', voice_en: '', sizeChosen: false, fitLong: false, mvOn: false, mvChars: false, mailTo: '' };
 const P = Object.assign({}, DEF, LS.get('prefs', {}));
+if (P.smart === false) P.pause = 0; // it was a separate switch once
+delete P.smart;
 const save = () => LS.set('prefs', P);
 
 const BG_NAMES = ['Grafite', 'Nero', 'Blu notte', 'Viola notte', 'Verde notte', 'Cioccolato', 'Bianco', 'Seppia', 'Grigio chiaro', 'Azzurro chiaro'];
@@ -63,7 +65,7 @@ const PAUSE_NAMES = ['nessuna', 'minime', 'molto brevi', 'brevi', 'medie', 'norm
 
 /* colours for the word and the text around it: automatic, soft grey, cream, or a light/dark tint of any accent */
 function textColors() {
-  const bg = BG[P.bg] || BG[0], light = lum(bg) > 0.5, ink = light ? '#151515' : '#ededed';
+  const bg = BG[P.bg] || BG[0], light = lum(bg) > 0.5, ink = light ? '#2b2926' : '#d8d5cf';
   const out = [['Automatico', ink], ['Grigio tenue', blend(bg, ink, 0.72)], [light ? 'Marrone' : 'Crema', light ? '#4a3a28' : '#e6d8bc']];
   AC.forEach((a, i) => out.push([AC_NAMES[i] + (light ? ' scuro' : ' chiaro'), light ? blend(a, '#000000', 0.45) : blend(a, '#ffffff', 0.55)]));
   return out;
@@ -74,22 +76,38 @@ const blend = (a, b, t) => { const x = rgb(a), y = rgb(b); return '#' + x.map((v
 let C = {};
 const R = { book: null, meta: null, pos: 0, playing: false, timer: 0, ramp: 0, imgK: -1, closedK: -1, imgLeft: 0, back: null, ctxA: -1, ctxB: -1, lastSave: 0, playStart: 0, wordsRead: 0, urls: new Map() };
 function applyTheme() {
-  const bg = BG[P.bg] || BG[0], light = lum(bg) > 0.5, ink = light ? '#151515' : '#ededed';
+  const bg = BG[P.bg] || BG[0], light = lum(bg) > 0.5, ink = light ? '#2b2926' : '#d8d5cf';
   C = { bg, ink, dim: blend(bg, ink, 0.55), acc: AC[P.accent] || AC[0], panel: blend(bg, ink, light ? 0.05 : 0.07), btn: blend(bg, ink, light ? 0.10 : 0.13), light };
-  C.onacc = lum(C.acc) > 0.62 ? '#151515' : '#ffffff';
+  // the full accent only on the guide letter; everything else gets a veil of it
+  C.tone = blend(bg, C.acc, light ? 0.20 : 0.24); C.ontone = blend(C.acc, ink, light ? 0.60 : 0.55);
+  C.quiet = blend(C.acc, bg, light ? 0.10 : 0.24); C.soft = blend(bg, ink, 0.72);
   const tc = textColors();
   C.word = (tc[P.textCol] || tc[0])[1];
   document.documentElement.style.setProperty('--word', C.word);
   const r = document.documentElement.style;
-  for (const k of ['bg', 'ink', 'dim', 'acc', 'panel', 'btn', 'onacc']) r.setProperty('--' + k, C[k]);
+  for (const k of ['bg', 'ink', 'dim', 'acc', 'panel', 'btn', 'tone', 'ontone', 'quiet', 'soft']) r.setProperty('--' + k, C[k]);
   document.documentElement.style.colorScheme = light ? 'light' : 'dark';
-  document.querySelector('meta[name=theme-color]').content = bg;
+  applyDim();
   r.setProperty('--cfont', FACES[P.ctxFont][1]);
   r.setProperty('--csz', P.ctxSize + 'px');
   r.setProperty('--clh', P.ctxLh);
   r.setProperty('--mar', P.ctxMar + 'px');
   r.setProperty('--cal', P.ctxJust ? 'justify' : 'left');
   if (R.book) drawWord();
+  Simple.restyle();
+}
+
+/* darker than the lowest brightness of the device: a black veil over the whole page, touches go through it.
+   Never fully black, so there is always a way back. */
+function applyDim() {
+  const a = 0.85 * clamp(P.dim || 0, 0, 100) / 100;
+  $('dim').style.opacity = a;
+  document.querySelector('meta[name=theme-color]').content = blend(C.bg, '#000000', a);
+}
+const dimLabel = v => v ? '−' + v + '%' : 'come lo schermo';
+function lightSheet() {
+  sheet('Luminosità', el('div', null, slider('Scurisci', 0, 100, 5, P.dim, dimLabel, v => { P.dim = v; save(); applyDim(); }),
+    el('p', { class: 'note', text: 'Scende sotto la luminosità minima del dispositivo, solo dentro Parola.' })), null, { clear: true });
 }
 
 /* ---------- ui helpers ---------- */
@@ -115,13 +133,15 @@ function sheet(title, body, buttons, opts) {
   opts = opts || {};
   const ov = el('div', { class: 'ov' + (opts.clear ? ' clear' : '') });
   const sh = el('div', { class: 'sheet', role: 'dialog', 'aria-label': title });
-  if (title) sh.append(el('h2', { text: title }));
-  const b = el('div', { class: 'body' }); b.append(body); sh.append(b);
+  const b = el('div', { class: 'body' });
   let closed = false;
-  const close = () => { if (closed) return; closed = true; ov.remove(); const i = sheets.indexOf(close); if (i >= 0) sheets.splice(i, 1); if (opts.onClose) opts.onClose(); };
+  const close = () => { if (closed) return; closed = true; ov.remove(); const i = sheets.indexOf(close); if (i >= 0) sheets.splice(i, 1); if (opts.onClose) opts.onClose(); const under = sheets[sheets.length - 1]; if (under && under.redraw) under.redraw(); };
+  close.redraw = opts.redraw;
+  sh.append(el('div', { class: 'shead' }, el('h2', { text: title }), el('button', { class: 'ib x', 'aria-label': 'Chiudi', html: icon('close'), onclick: () => close() })));
+  b.append(body); sh.append(b);
   const foot = el('div', { class: 'foot' });
-  for (const bt of (buttons || [{ t: 'Chiudi' }])) foot.append(el('button', { class: bt.pri ? 'pri' : '', text: bt.t, onclick: () => { if (!bt.fn || bt.fn() !== false) close(); } }));
-  sh.append(foot);
+  for (const bt of (buttons || [])) foot.append(el('button', { class: bt.pri ? 'pri' : '', text: bt.t, onclick: () => { if (!bt.fn || bt.fn() !== false) close(); } }));
+  if (buttons) sh.append(foot);
   ov.append(sh);
   ov.addEventListener('pointerdown', e => { ov._down = e.target === ov; });
   ov.addEventListener('click', e => { if (e.target === ov && ov._down) close(); ov._down = false; });
@@ -129,6 +149,11 @@ function sheet(title, body, buttons, opts) {
   sheets.push(close);
   return { close, body: b, sheet: sh };
 }
+/* a line of a list: icon, words, what is chosen now */
+function item(ic, text, fn, now, cls) {
+  return el('button', { class: cls || '', onclick: fn }, el('i', { class: 'ic', html: icon(ic) }), el('span', { class: 'tx', text }), now ? el('span', { class: 'now', text: now }) : null);
+}
+const lead = (ic, text) => [el('i', { class: 'ic', html: icon(ic) }), text];
 function confirmSheet(title, msg, okText, fn) {
   sheet(title, el('p', { text: msg }), [{ t: 'Annulla' }, { t: okText, pri: true, fn }]);
 }
@@ -187,19 +212,19 @@ async function loadLibrary() {
 function renderStats() {
   const st = LS.get('stats', { days: {}, words: 0, ms: 0 });
   const t = st.days[today()] || 0;
-  $('stats').textContent = st.words ? `Oggi ${nf(t)} parole · Totale ${nf(st.words)} · Media ${nf(st.ms ? st.words / (st.ms / 60000) : 0)} parole/min` : '';
+  $('stats').textContent = st.words ? `Oggi ${nf(t)} parole  ·  in tutto ${nf(st.words)}  ·  media ${nf(st.ms ? st.words / (st.ms / 60000) : 0)}/min` : '';
 }
 function renderShelves() {
   const box = $('shelves'); box.innerHTML = '';
   if (curShelf !== 'all' && !shelves.some(s => s.id === curShelf)) curShelf = 'all';
   const mk = (id, name) => {
-    const b = el('button', { class: curShelf === id ? 'on' : '', text: name, onclick: () => { curShelf = id; LS.set('curShelf', id); renderLibrary(); } });
+    const b = el('button', { class: curShelf === id ? 'on' : '', text: name, onclick: () => { if (id !== 'all' && curShelf === id) { shelfMenu(id); return; } curShelf = id; LS.set('curShelf', id); renderLibrary(); } });
     if (id !== 'all') longPress(b, () => shelfMenu(id));
     return b;
   };
   box.append(mk('all', 'Tutti i libri'));
   for (const s of shelves) box.append(mk(s.id, s.name));
-  box.append(el('button', { text: '+ Nuova libreria', onclick: () => newShelf() }));
+  box.append(el('button', { class: 'ib', 'aria-label': 'Nuova libreria', title: 'Nuova libreria', html: icon('plus'), onclick: () => newShelf() }));
 }
 function newShelf(after) {
   askText('Nuova libreria', '', 'Nome, per esempio Da leggere', name => {
@@ -212,15 +237,15 @@ function newShelf(after) {
 function shelfMenu(id) {
   const s = shelves.find(x => x.id === id); if (!s) return;
   const list = el('div', { class: 'list' },
-    el('button', { text: 'Rinomina', onclick: () => { m.close(); askText('Rinomina libreria', s.name, '', n => { if (n) { s.name = n; LS.set('shelves', shelves); renderLibrary(); } }); } }),
-    el('button', { text: 'Elimina libreria (i libri restano)', onclick: () => {
+    item('edit', 'Rinomina', () => { m.close(); askText('Rinomina libreria', s.name, '', n => { if (n) { s.name = n; LS.set('shelves', shelves); renderLibrary(); } }); }),
+    item('trash', 'Elimina libreria (i libri restano)', () => {
       m.close();
       confirmSheet('Eliminare «' + s.name + '»?', 'I libri restano in «Tutti i libri».', 'Elimina', async () => {
         shelves = shelves.filter(x => x.id !== id); LS.set('shelves', shelves);
         for (const b of BOOKS) if ((b.shelves || []).includes(id)) { b.shelves = b.shelves.filter(x => x !== id); await dbPut('books', b.id, b); }
         renderLibrary();
       });
-    } }));
+    }));
   const m = sheet(s.name, list);
 }
 async function coverURL(b) {
@@ -257,7 +282,7 @@ function renderLibrary() {
     gen.style.background = COVER_COLS[Math.abs(hsh) % COVER_COLS.length];
     cov.append(gen);
     coverURL(b).then(u => { if (u) { cov.innerHTML = ''; cov.append(el('img', { src: u, alt: '' })); } });
-    const more = el('button', { class: 'more', 'aria-label': 'Menu del libro', html: '<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6" class="f"/><circle cx="12" cy="12" r="1.6" class="f"/><circle cx="19" cy="12" r="1.6" class="f"/></svg>', onclick: e => { e.stopPropagation(); bookMenu(b); } });
+    const more = el('button', { class: 'more', 'aria-label': 'Menu del libro', html: icon('more'), onclick: e => { e.stopPropagation(); bookMenu(b); } });
     const card = el('div', { class: 'card', tabindex: 0, role: 'button', 'aria-label': b.title, onclick: () => openBook(b), onkeydown: e => { if (e.key === 'Enter') openBook(b); } },
       cov, more, b.finished ? el('span', { class: 'done', text: 'Finito' }) : null,
       el('div', { class: 't', text: b.title }), el('div', { class: 'a', text: (b.author || '—') + ' · ' + Math.round(pct * 100) + '%' }),
@@ -269,12 +294,12 @@ function renderLibrary() {
 function bookMenu(b) {
   const go = fn => () => { m.close(); fn(); };
   const list = el('div', { class: 'list' },
-    el('button', { text: 'Apri', onclick: go(() => openBook(b)) }),
-    el('button', { text: 'Librerie…', onclick: go(() => shelvesFor(b)) }),
-    el('button', { text: 'Informazioni sul libro', onclick: go(() => bookInfo(b)) }),
-    el('button', { text: 'Ricomincia dall\'inizio', onclick: go(async () => { LS.set('p_' + b.id, 0); b.finished = false; await dbPut('books', b.id, b); renderLibrary(); }) }),
-    el('button', { text: b.finished ? 'Segna come non finito' : 'Segna come finito', onclick: go(async () => { b.finished = !b.finished; await dbPut('books', b.id, b); renderLibrary(); }) }),
-    el('button', { text: 'Elimina libro', onclick: go(() => confirmSheet('Eliminare «' + b.title + '»?', 'Il libro, la posizione e i segnalibri verranno cancellati da questo dispositivo.', 'Elimina', () => { deleteBook(b); })) }));
+    item('page', 'Apri', go(() => openBook(b))),
+    item('shelf', 'Librerie…', go(() => shelvesFor(b))),
+    item('info', 'Informazioni sul libro', go(() => bookInfo(b))),
+    item('replay', 'Ricomincia dall\'inizio', go(async () => { LS.set('p_' + b.id, 0); b.finished = false; await dbPut('books', b.id, b); renderLibrary(); })),
+    item('check', b.finished ? 'Segna come non finito' : 'Segna come finito', go(async () => { b.finished = !b.finished; await dbPut('books', b.id, b); renderLibrary(); })),
+    item('trash', 'Elimina libro', go(() => confirmSheet('Eliminare «' + b.title + '»?', 'Il libro, la posizione e i segnalibri verranno cancellati da questo dispositivo.', 'Elimina', () => { deleteBook(b); }))));
   const m = sheet(b.title, list);
 }
 function shelvesFor(b) {
@@ -286,7 +311,7 @@ function shelvesFor(b) {
       b.shelves = (b.shelves || []).filter(x => x !== s.id); if (v) b.shelves.push(s.id);
       await dbPut('books', b.id, b); renderLibrary();
     }));
-    body.append(el('button', { text: '+ Nuova libreria', style: 'margin-top:10px', onclick: () => newShelf(async s => { b.shelves = (b.shelves || []).concat(s.id); await dbPut('books', b.id, b); draw(); }) }));
+    body.append(el('button', { text: 'Nuova libreria', style: 'margin-top:10px', onclick: () => newShelf(async s => { b.shelves = (b.shelves || []).concat(s.id); await dbPut('books', b.id, b); draw(); }) }));
   };
   draw();
   sheet('Librerie di «' + b.title + '»', body);
@@ -364,23 +389,26 @@ async function openBook(meta) {
   R.book = { title: meta.title, language: meta.language, words: data.words, flags: data.flags instanceof Uint8Array ? data.flags : new Uint8Array(data.flags), chapters: data.chapters, images: data.images || [] };
   R.meta = meta;
   const p = LS.get('p_' + meta.id, 0);
-  R.pos = clamp(p > 0 ? p - P.resumeBack : 0, 0, R.book.words.length - 1);
+  R.pos = clamp(p > 0 ? p - (simpleOn() ? 0 : P.resumeBack) : 0, 0, R.book.words.length - 1);
   R.back = LS.get('back_' + meta.id, null);
   R.imgK = -1; R.closedK = -1; R.ctxA = -1; R.ctxB = -1;
   meta.lastRead = Date.now(); dbPut('books', meta.id, meta).catch(() => { });
   $('lib').hidden = true; $('reader').hidden = false;
+  Music.open(simpleOn());
   $('rTitle').textContent = meta.title;
   $('media').hidden = true;
   hintText = '';
   updateModeUI();
   try { await document.fonts.load('40px ' + FACES[P.wordFont][1].split(',')[0]); } catch (e) { }
   showWord();
-  if (!P.sizeChosen) chooseSizeFirst();
+  if (!P.sizeChosen && !simpleOn()) chooseSizeFirst();
 }
 function closeBook() {
   if (R.immersive) setImmersive(false);
   pause(); savePos(true);
   R.book = null;
+  Music.close();
+  Simple.close();
   Sync.soon(300);
   $('reader').hidden = true; $('lib').hidden = false;
   renderLibrary();
@@ -410,7 +438,7 @@ function pivotIndex(w) {
   return idx;
 }
 function drawWord() {
-  if (!R.book) return;
+  if (!R.book || simpleOn()) return;
   const w = W.clientWidth || window.innerWidth, size = P.size, h = Math.round(size * 2.2);
   const dpr = Math.max(0.25, Math.min(window.devicePixelRatio || 1, Math.sqrt(16e6 / Math.max(1, w * h))));
   if (W.width !== Math.round(w * dpr) || W.height !== Math.round(h * dpr)) { W.width = Math.round(w * dpr); W.height = Math.round(h * dpr); W.style.height = h + 'px'; }
@@ -457,7 +485,7 @@ function showWord() {
   $('pPct').textContent = Math.floor(R.pos / Math.max(1, n - 1) * 100) + '%';
   $('pLeft').textContent = '−' + fmtMin((b - R.pos) / P.wpm);
   placeDot(a, b);
-  checkImage();
+  if (simpleOn()) Simple.word(); else checkImage();
   if (ctxVisible()) renderCtx();
   savePos();
 }
@@ -472,7 +500,7 @@ function placeDot(a, b) {
 function setBack(from) {
   R.back = from; LS.set('back_' + R.meta.id, from);
   const pill = $('back');
-  pill.textContent = '↩ Torna dove eri';
+  pill.textContent = 'Torna dove eri';
   pill.hidden = false;
   clearTimeout(pill._t); pill._t = setTimeout(() => { pill.hidden = true; }, 6000);
 }
@@ -501,17 +529,15 @@ function delayFor(i) {
   const base = 60000 / P.wpm, w = R.book.words[i] || '';
   let f = 1;
   if (w === '▣') return P.imgSec * 1000;
-  if (P.smart) {
-    const k = P.pause / 5;
-    const core = w.replace(/["'»”’)\]*]+$/, ''), last = core.slice(-1);
-    if ('.!?…'.includes(last)) f = 1 + 1.2 * k;
-    else if (',;:—–'.includes(last)) f = 1 + 0.6 * k;
-    const letters = (w.match(/[\p{L}\p{N}]/gu) || []).length;
-    if (letters > 8) f = Math.max(f, 1 + Math.min(0.4, (letters - 8) * 0.06));
-    else if (letters <= 3 && f === 1) f = 0.9;
-    if (isPara(i + 1)) f = Math.max(f, 1 + 1.4 * k);
-    if (isHead(i)) f = Math.max(f, 1 + 0.5 * k);
-  }
+  const k = P.pause / 5;
+  const core = w.replace(/["'»”’)\]*]+$/, ''), last = core.slice(-1);
+  if ('.!?…'.includes(last)) f = 1 + 1.2 * k;
+  else if (',;:—–'.includes(last)) f = 1 + 0.6 * k;
+  const letters = (w.match(/[\p{L}\p{N}]/gu) || []).length;
+  if (letters > 8) f = Math.max(f, 1 + Math.min(0.4, (letters - 8) * 0.06));
+  else if (letters <= 3 && f === 1) f = 0.9;
+  if (isPara(i + 1)) f = Math.max(f, 1 + 1.4 * k);
+  if (isHead(i)) f = Math.max(f, 1 + 0.5 * k);
   if (P.ramp && R.ramp < 6) f *= 1 + (6 - R.ramp) * 0.15;
   return base * f;
 }
@@ -536,10 +562,11 @@ function endOfBook() {
 let wakeLock = null;
 function setPlaying(on) {
   R.playing = on;
-  $('playIcon').setAttribute('d', on ? 'M7 5h3.5v14H7zM13.5 5H17v14h-3.5z' : 'M8 5l11 7-11 7z');
+  $('bPlay').innerHTML = icon(on ? 'pause' : 'play');
   $('bPlay').setAttribute('aria-label', on ? 'Pausa' : 'Avvia');
   $('reader').classList.toggle('reading', on);
   updateModeUI();
+  Music.reading(on, P.tts);
   try {
     if (on && navigator.wakeLock && !wakeLock) navigator.wakeLock.request('screen').then(l => { wakeLock = l; l.addEventListener('release', () => { wakeLock = null; }); }).catch(() => { });
     if (!on && wakeLock) { wakeLock.release(); wakeLock = null; }
@@ -556,16 +583,18 @@ function play() {
   showWord();
   startEngine();
 }
+function addStats(words, ms) {
+  if (words <= 0 || ms <= 0) return;
+  const st = LS.get('stats', { days: {}, words: 0, ms: 0 });
+  st.days[today()] = (st.days[today()] || 0) + words; st.words += words; st.ms += ms;
+  LS.set('stats', st);
+}
 function pause() {
   if (!R.playing) return;
   stopEngine();
   setPlaying(false);
   const ms = Date.now() - R.playStart;
-  if (R.wordsRead > 0 && ms > 0) {
-    const st = LS.get('stats', { days: {}, words: 0, ms: 0 });
-    st.days[today()] = (st.days[today()] || 0) + R.wordsRead; st.words += R.wordsRead; st.ms += ms;
-    LS.set('stats', st);
-  }
+  addStats(R.wordsRead, ms);
   R.wordsRead = 0;
   savePos(true);
   showWord();
@@ -643,10 +672,11 @@ function closeFull() { $('full').hidden = true; if (R.fullWasPlaying) play(); }
 }
 
 /* surrounding text */
-const VIEWS = [['auto', 'Parola, e testo intorno quando è in pausa'], ['both', 'Parola e testo, sempre'], ['word', 'Solo la parola'], ['text', 'Solo il testo']];
+const VIEWS = [['auto', 'Parola, e testo in pausa', 'word'], ['both', 'Parola e testo', 'both'], ['word', 'Solo la parola', 'word'], ['text', 'Solo il testo', 'text'], ['simple', 'Lettura semplice', 'page']];
 const viewMode = () => P.view || (P.textMode ? 'both' : 'auto');
 const ctxVisible = () => !!R.book && (!!L.editing || viewMode() === 'both' || viewMode() === 'text' || (viewMode() === 'auto' && !R.playing));
 const wordVisible = () => !!L.editing || viewMode() !== 'text';
+const simpleOn = () => viewMode() === 'simple' && !R.immersive;
 function updateModeUI() {
   const r = $('reader');
   r.classList.toggle('reader-ctx', ctxVisible());
@@ -655,12 +685,14 @@ function updateModeUI() {
   r.classList.toggle('textmode', vm === 'both' || vm === 'text');
   r.classList.toggle('view-word', vm === 'word' && !L.editing);
   r.classList.toggle('view-text', vm === 'text' && !L.editing);
-  $('rText').classList.toggle('on', vm !== 'auto');
-  $('rTts').classList.toggle('on', P.tts);
-  $('hint').textContent = R.book && !R.playing ? (matchMedia('(hover: hover) and (pointer: fine)').matches ? 'Clicca la parola o premi Spazio per iniziare · ← → una parola · ? per tutti i tasti' : 'Tocca la parola per iniziare · scorri a sinistra o a destra di una parola · tieni premuto per il menu') : '';
+  $('rText').innerHTML = icon(VIEWS.find(v => v[0] === vm)[2]) + icon('down');
+  for (const id of ['rTts', 'sTts']) { $(id).innerHTML = icon(P.tts ? 'sound' : 'mute'); $(id).classList.toggle('on', P.tts); }
+  if (R.book) Music.pages(simpleOn());
+  $('hint').textContent = R.book && !R.playing ? (matchMedia('(hover: hover) and (pointer: fine)').matches ? 'Clicca la parola o premi Spazio' : 'Tocca la parola per iniziare') : '';
   $('wpm').value = P.wpm;
-  $('wLbl').textContent = P.wpm + ' parole/min';
+  $('wLbl').textContent = P.wpm + '/min';
   if (ctxVisible()) renderCtx(true);
+  Simple.update();
 }
 function renderCtx(force) {
   const B = R.book, n = B.words.length, box = $('ctx');
@@ -743,18 +775,19 @@ function bookLang() {
   const l = (R.book && R.book.language || '').slice(0, 2);
   return l === 'en' ? 'en' : l === 'it' ? 'it' : (l || 'it');
 }
-function wordMenu() {
+function wordMenu(at) {
   if (!R.book) return;
   pause();
-  const w = cleanWord(R.book.words[R.pos] || ''); if (!w) return;
+  if (at === undefined) at = R.pos;
+  const w = cleanWord(R.book.words[at] || ''); if (!w) return;
   const lang = bookLang(), wl = lang === 'en' ? 'en' : 'it';
   const list = el('div', { class: 'list' },
-    R.immersive ? el('button', { text: 'Esci dalla modalità immersione', onclick: () => { m.close(); setImmersive(false); } }) : null,
-    el('button', { text: 'Aggiungi segnalibro qui', onclick: () => { m.close(); addBookmark(); } }),
-    el('button', { text: 'Copia la parola', onclick: () => { copy(w); m.close(); } }),
-    el('button', { text: 'Copia la frase', onclick: () => { copy(sentenceAround(R.pos)); m.close(); } }),
-    el('a', { class: 'row', href: `https://${wl}.wiktionary.org/wiki/${encodeURIComponent(w.toLowerCase())}`, target: '_blank', rel: 'noopener', text: 'Significato (Wikizionario)' }),
-    el('a', { class: 'row', href: `https://translate.google.com/?sl=auto&tl=${lang === 'it' ? 'en' : 'it'}&text=${encodeURIComponent(w)}&op=translate`, target: '_blank', rel: 'noopener', text: 'Traduci' }));
+    R.immersive ? item('back', 'Esci dalla modalità immersione', () => { m.close(); setImmersive(false); }) : null,
+    item('mark', 'Aggiungi segnalibro qui', () => { m.close(); addBookmark(null, at); }),
+    item('copy', 'Copia la parola', () => { copy(w); m.close(); }),
+    item('quote', 'Copia la frase', () => { copy(sentenceAround(at)); m.close(); }),
+    el('a', { class: 'row', href: `https://${wl}.wiktionary.org/wiki/${encodeURIComponent(w.toLowerCase())}`, target: '_blank', rel: 'noopener' }, lead('search', 'Significato')),
+    el('a', { class: 'row', href: `https://translate.google.com/?sl=auto&tl=${lang === 'it' ? 'en' : 'it'}&text=${encodeURIComponent(w)}&op=translate`, target: '_blank', rel: 'noopener' }, lead('globe', 'Traduci')));
   const m = sheet('«' + w + '»', list);
 }
 
@@ -763,7 +796,7 @@ function tocSheet() {
   pause();
   const ch = R.book.chapters, cur = chapterAt(R.pos), list = el('div', { class: 'list' });
   ch.forEach((c, i) => list.append(el('button', { class: i === cur ? 'cur' : '', onclick: () => { m.close(); goTo(c.startWord); } },
-    el('span', null, c.title, el('span', { class: 'sub', text: Math.floor(c.startWord / R.book.words.length * 100) + '%' })))));
+    el('span', { class: 'tx', text: c.title }), el('span', { class: 'now', text: Math.floor(c.startWord / R.book.words.length * 100) + '%' }))));
   const inp = el('input', { type: 'number', min: 0, max: 100, step: 'any', inputmode: 'decimal', placeholder: '%', style: 'width:110px', 'aria-label': 'Percentuale' });
   const go = () => { const v = parseFloat(String(inp.value).replace(',', '.')); if (isNaN(v)) return false; m.close(); goTo(Math.round(clamp(v, 0, 100) / 100 * (R.book.words.length - 1))); };
   inp.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
@@ -803,8 +836,8 @@ function searchSheet() {
   setTimeout(() => inp.focus(), 50);
 }
 const marksOf = () => LS.get('m_' + R.meta.id, []);
-function addBookmark(after) {
-  const at = R.pos;
+function addBookmark(after, at) {
+  if (at === undefined) at = R.pos;
   askText('Segnalibro', '', 'Nota (facoltativa)', note => {
     const m = marksOf(); m.push({ pos: at, note, t: Date.now() }); m.sort((a, b) => a.pos - b.pos);
     LS.set('m_' + R.meta.id, m); toast('Segnalibro aggiunto'); if (after) after();
@@ -815,7 +848,7 @@ function marksSheet() {
   const body = el('div');
   const draw = () => {
     body.innerHTML = '';
-    body.append(el('button', { class: 'pri', text: '+ Segnalibro qui', onclick: () => addBookmark(draw) }));
+    body.append(el('button', { class: 'pri', text: 'Segnalibro qui', onclick: () => addBookmark(draw) }));
     const ms = marksOf();
     if (!ms.length) body.append(el('p', { class: 'note', text: 'Nessun segnalibro. Puoi aggiungerne uno anche tenendo premuta la parola.' }));
     const list = el('div', { class: 'list', style: 'margin-top:8px' });
@@ -832,6 +865,7 @@ function marksSheet() {
   const s = sheet('Segnalibri', body);
 }
 function aaSheet() {
+  if (simpleOn()) { simpleAa(); return; }
   const fonts = FACES.map(f => f[0]);
   pause();
   const body = el('div', null,
@@ -845,7 +879,7 @@ function aaSheet() {
     slider('Dimensione', 16, 400, 1, Math.min(P.size, 400), v => v + ' px', v => { P.size = v; save(); drawWord(); applyLayout(); }),
     el('p', { class: 'note', text: 'Per andare oltre 400 allarga due dita sulla parola, usa + sulla tastiera o «Disponi».' }),
     seg('Carattere', fonts, P.wordFont, i => { P.wordFont = i; save(); document.fonts.load('40px ' + FACES[i][1].split(',')[0]).catch(() => { }).then(drawWord); }));
-  sheet('Testo e carattere', body, [{ t: 'Fatto' }], { clear: true });
+  sheet('Testo e carattere', body, null, { clear: true });
 }
 function chooseSizeFirst() {
   const body = el('div', null, el('p', { text: 'Scegli quanto grande vuoi la parola. Puoi cambiarla quando vuoi da Aa o allargando due dita sulla parola.' }),
@@ -853,22 +887,18 @@ function chooseSizeFirst() {
   sheet('Dimensione della parola', body, [{ t: 'Va bene', pri: true }], { clear: true, onClose: () => { P.sizeChosen = true; save(); } });
 }
 function colorsSheet() {
-  const prev = el('div', { class: 'preview' });
-  const drawPrev = () => { prev.style.background = C.bg; prev.style.color = C.word; prev.innerHTML = `le<b style="color:${C.acc}">t</b>tura`; };
-  const sw = (cols, names, key, onBg, after) => {
+  const body = el('div');
+  const row = (title, cols, names, key) => {
     const box = el('div', { class: 'sw' });
-    cols.forEach((c, i) => {
-      const b = el('button', { class: (P[key] || 0) === i ? 'on' : '', style: 'background:' + (onBg ? C.bg : c) + (onBg ? ';color:' + c + ';font-size:26px;font-weight:700;box-shadow:inset 0 0 0 1px ' + C.btn : ''), text: onBg ? 'Aa' : '', 'aria-label': names[i], title: names[i], onclick: () => { P[key] = i; save(); applyTheme(); drawPrev(); for (const x of box.querySelectorAll('button')) x.classList.remove('on'); b.classList.add('on'); if (after) after(); } });
-      box.append(el('div', null, b, el('small', { text: names[i] })));
-    });
-    return box;
+    cols.forEach((c, i) => box.append(el('button', { class: (P[key] || 0) === i ? 'on' : '', style: 'background-color:' + c, 'aria-label': names[i], title: names[i], onclick: () => { P[key] = i; save(); applyTheme(); draw(); } })));
+    return el('div', { class: 'field' }, el('label', null, title, el('span', { text: names[P[key] || 0] || names[0] })), box);
   };
-  const tBox = el('div');
-  const drawText = () => { tBox.innerHTML = ''; const tc = textColors(); tBox.append(sw(tc.map(x => x[1]), tc.map(x => x[0]), 'textCol', true)); };
-  drawPrev(); drawText();
-  const body = el('div', null, prev, el('h4', { text: 'Sfondo' }), sw(BG, BG_NAMES, 'bg', false, drawText), el('h4', { text: 'Colore della lettera e dei pulsanti' }), sw(AC, AC_NAMES, 'accent', false, drawText),
-    el('h4', { text: 'Colore del resto della parola e del testo' }), el('p', { class: 'note', text: 'Di notte un colore più tenue del bianco stanca meno gli occhi.' }), tBox);
-  sheet('Colori', body, [{ t: 'Fatto' }]);
+  const draw = () => {
+    const tc = textColors();
+    body.replaceChildren(row('Sfondo', BG, BG_NAMES, 'bg'), row('Lettera e pulsanti', AC, AC_NAMES, 'accent'), row('Resto della parola e testo', tc.map(x => x[1]), tc.map(x => x[0]), 'textCol'));
+  };
+  draw();
+  sheet('Colori', body, null, { clear: true });
 }
 function feedbackSheet() {
   const kinds = [['Idea o richiesta', 'Richiesta', 'Scrivi qui la tua idea o richiesta:\n\n'], ['Segnala un problema', 'Problema', 'Cosa è successo? Cosa stavi facendo (quale libro, quale schermata)?\n\n'], ['Altro', 'Feedback', '\n\n']];
@@ -877,36 +907,84 @@ function feedbackSheet() {
   const draw = () => {
     body.innerHTML = '';
     const to = P.mailTo;
-    if (to) body.append(el('div', { class: 'list' }, kinds.map(([t, tag, hint]) => el('a', { class: 'row', href: `mailto:${encodeURIComponent(to).replace('%40', '@')}?subject=${encodeURIComponent('[Parola] ' + tag)}&body=${encodeURIComponent(hint + info)}`, text: t }))));
+    if (to) body.append(el('div', { class: 'list' }, kinds.map(([t, tag, hint]) => el('a', { class: 'row', href: `mailto:${encodeURIComponent(to).replace('%40', '@')}?subject=${encodeURIComponent('[Parola] ' + tag)}&body=${encodeURIComponent(hint + info)}` }, lead({ Richiesta: 'help', Problema: 'bug', Feedback: 'chat' }[tag], t)))));
     const inp = el('input', { type: 'email', placeholder: 'Indirizzo email per il feedback', style: 'flex:1', 'aria-label': 'Indirizzo email per il feedback' }); inp.value = to;
     body.append(el('p', { class: 'note', text: to ? 'Si apre l\'app Mail con il messaggio pronto, oggetto «[Parola]». Se non si apre, scrivi a ' + to + '.' : 'Scrivi una volta l\'indirizzo a cui mandare idee e problemi: si aprirà l\'app Mail con il messaggio pronto, oggetto «[Parola]».' }),
       el('div', { style: 'display:flex;gap:8px;margin-top:8px' }, inp, el('button', { text: 'Salva', onclick: () => { P.mailTo = inp.value.trim(); save(); draw(); } })));
   };
   draw();
-  sheet('Feedback e richieste', body);
+  sheet('Idee e problemi', body);
 }
+/* ---------- background music ---------- */
+function musicSheet() {
+  const body = el('div');
+  let marks = {}, power = null;
+  const update = () => {
+    const on = Music.S.on && Music.sounding(), cur = Music.current(), ids = Music.chosen();
+    power.replaceChildren(...lead(on ? 'pause' : 'play', on ? 'Ferma' : 'Suona')); power.classList.toggle('on', !on);
+    for (const id in marks) { marks[id].innerHTML = id === cur ? icon('music') : ids.includes(id) ? icon('check') : ''; marks[id].closest('.mrow').setAttribute('aria-pressed', ids.includes(id)); }
+  };
+  const draw = () => {
+    const S = Music.S; body.innerHTML = ''; marks = {};
+    power = el('button', { onclick: () => Music.setOn(!(Music.S.on && Music.sounding())) });
+    body.append(el('div', { class: 'seg' }, power), seg('', ['Un brano che si ripete', 'Playlist'], S.playlist ? 1 : 0, i => { Music.set('playlist', i === 1); draw(); }));
+    const list = el('div', { class: 'list' });
+    for (const t of Music.tracks()) {
+      marks[t.id] = el('span', { class: 'mmark' });
+      const row = el('button', { class: 'mrow', onclick: () => { Music.tap(t.id); update(); } }, el('span', { class: 'mname' }, t.name, el('span', { class: 'sub', text: t.about })), marks[t.id]);
+      list.append(t.blob ? el('div', { class: 'mown' }, row, el('button', { class: 'ib', 'aria-label': 'Togli ' + t.name, html: icon('close'), onclick: () => confirmSheet('Togliere «' + t.name + '»?', 'Lo tolgo solo da Parola: il file originale resta.', 'Togli', () => { Music.remove(t.id).then(draw); }) })) : row);
+    }
+    const pick = el('input', { type: 'file', accept: 'audio/*,.mp3,.m4a,.aac,.wav', multiple: true, hidden: true });
+    pick.onchange = async () => {
+      let bad = 0; const added = [];
+      for (const f of [...pick.files]) try { added.push(await Music.add(f)); } catch (e) { bad++; }
+      if (bad) toast(bad === 1 ? 'Un file non si può suonare qui.' : bad + ' file non si possono suonare qui.', 4000);
+      if (Music.S.playlist) added.forEach(Music.tap); else if (added.length) Music.tap(added[0]);
+      draw();
+    };
+    list.append(item('plus', 'Aggiungi un tuo brano', () => pick.click()));
+    body.append(list, pick);
+    if (S.playlist) body.append(check('Ordine casuale', S.shuffle, v => Music.set('shuffle', v)));
+    body.append(slider('Volume', 0, 100, 5, S.vol, v => v + '%', v => Music.set('vol', v)), slider('Volume sotto la voce', 0, 100, 5, S.voiceVol, v => v + '%', v => Music.set('voiceVol', v)),
+      check('Continua anche in pausa', S.always, v => Music.set('always', v)));
+    update();
+  };
+  draw();
+  Music.onChange = update;
+  Music.loaded.then(draw);
+  sheet('Musica di sottofondo', body, null, { clear: true, onClose: () => { Music.onChange = null; } });
+}
+/* one short list; every line opens its own small page */
 function settingsSheet() {
   pause();
-  const body = el('div', null,
+  const list = el('div', { class: 'list' });
+  const page = (title, ...body) => sheet(title, el('div', null, body), null, { clear: true });
+  const pace = () => page('Ritmo',
     slider('Velocità', 50, 1500, 10, P.wpm, v => v + ' parole/min', v => { P.wpm = v; save(); updateModeUI(); }),
-    slider('Lunghezza delle pause (parola e voce)', 0, 10, 1, P.pause, v => PAUSE_NAMES[v], v => { P.pause = v; save(); }),
-    check('Pause intelligenti (punteggiatura, parole lunghe, paragrafi)', P.smart, v => { P.smart = v; save(); }),
-    check('Partenza graduale', P.ramp, v => { P.ramp = v; save(); }),
-    check('Rimpicciolisci le parole lunghe che non entrano (altrimenti la grandezza resta fissa)', P.fitLong, v => { P.fitLong = v; save(); drawWord(); }),
-    check('Righe guida sopra e sotto la parola', P.guides !== false, v => { P.guides = v; save(); drawWord(); }),
-    check('Lettera di fissazione colorata', P.pivot, v => { P.pivot = v; save(); drawWord(); }),
-    check('Nascondi i pulsanti durante la lettura', P.hideBtn, v => { P.hideBtn = v; save(); updateModeUI(); }),
-    slider('Alla riapertura torna indietro di', 0, 30, 1, P.resumeBack, v => v + ' parole', v => { P.resumeBack = v; save(); }),
-    el('h4', { text: 'Immagini' }),
-    slider('Restano visibili per', 1, 30, 1, P.imgSec, v => v + ' secondi', v => { P.imgSec = v; save(); }),
-    check('Metti in pausa quando arriva un\'immagine', P.imgPause, v => { P.imgPause = v; save(); }),
-    el('h4', { text: 'Lettura ad alta voce' }),
-    seg('Lingua della voce', ['Automatica', 'Italiano', 'Inglese'], ['auto', 'it', 'en'].indexOf(P.ttsLang), i => { P.ttsLang = ['auto', 'it', 'en'][i]; save(); }),
-    el('button', { text: 'Scegli la voce…', onclick: voicesSheet }),
-    el('h4', { text: 'Altro' }),
-    el('div', { class: 'seg' }, el('button', { text: 'Colori…', onclick: colorsSheet }), el('button', { text: 'Feedback e richieste…', onclick: feedbackSheet })),
-    el('p', { class: 'note', text: `Parola web ${VERSION}. I libri sono salvati solo in questo browser, su questo dispositivo.` }));
-  sheet('Impostazioni', body, [{ t: 'Fatto' }]);
+    slider('Pause', 0, 10, 1, P.pause, v => PAUSE_NAMES[v], v => { P.pause = v; save(); }),
+    slider('Alla riapertura torna indietro', 0, 30, 1, P.resumeBack, v => v ? v + (v === 1 ? ' parola' : ' parole') : 'no', v => { P.resumeBack = v; save(); }),
+    check('Partenza graduale', P.ramp, v => { P.ramp = v; save(); }));
+  const word = () => page('Parola',
+    check('Lettera guida colorata', P.pivot, v => { P.pivot = v; save(); drawWord(); }),
+    check('Linee sopra e sotto la parola', P.guides !== false, v => { P.guides = v; save(); drawWord(); }),
+    check('Rimpicciolisci le parole troppo lunghe', P.fitLong, v => { P.fitLong = v; save(); drawWord(); }),
+    check('Nascondi i pulsanti durante la lettura', P.hideBtn, v => { P.hideBtn = v; save(); updateModeUI(); }));
+  const images = () => page('Immagini',
+    slider('Restano visibili', 1, 30, 1, P.imgSec, v => v + ' s', v => { P.imgSec = v; save(); }),
+    check('Pausa quando arriva un\'immagine', P.imgPause, v => { P.imgPause = v; save(); }));
+  const voice = () => page('Voce', el('div', { class: 'list' }, item('mic', 'Scegli o scarica le voci', voicesSheet)),
+    seg('Lingua', ['Automatica', 'Italiano', 'Inglese'], ['auto', 'it', 'en'].indexOf(P.ttsLang), i => { P.ttsLang = ['auto', 'it', 'en'][i]; save(); }));
+  const draw = () => list.replaceChildren(...[
+    item('light', 'Luminosità', lightSheet, dimLabel(P.dim)),
+    item('palette', 'Colori', colorsSheet, BG_NAMES[P.bg] + ', ' + AC_NAMES[P.accent].toLowerCase()),
+    item('speed', 'Ritmo', pace, P.wpm + ' parole/min'),
+    item('word', 'Parola', word),
+    item('image', 'Immagini', images, P.imgSec + ' s'),
+    item('mic', 'Voce', voice),
+    Music.ok ? item('music', 'Musica', musicSheet, Music.S.on ? 'accesa' : '') : null,
+    item('mail', 'Idee e problemi', feedbackSheet)].filter(Boolean));
+  draw();
+  sheet('Impostazioni', el('div', null, list, el('p', { class: 'note', text: 'Parola web ' + VERSION })), null, { redraw: draw, clear: true });
 }
 
 /* ---------- multiple voices (beta): narrator, dialogue, male/female, one voice per character ---------- */
@@ -1058,7 +1136,7 @@ function charactersSheet() {
     body.append(el('div', { class: 'vrow' }, el('span', { class: 'n' }, c.name, el('span', { class: 'sub dim', style: 'display:block;font-size:13px', text: c.n + (c.n === 1 ? ' battuta' : ' battute') })), g, sel,
       el('button', { text: 'Prova', onclick: () => { R.dlgBook = null; const r = voiceForSpeaker(3 + dialogueFor().chars.findIndex(x => x.name === c.name), lang); if (r.voice) Tts.test(r.voice, lang === 'en' ? 'Hello, my name is ' + c.name + '.' : 'Ciao, sono ' + c.name + '.', r.pitch); } })));
   }
-  sheet('Personaggi (beta)', body, [{ t: 'Fatto' }]);
+  sheet('Personaggi (beta)', body);
 }
 
 /* text to speech with the device voices */
@@ -1269,12 +1347,12 @@ function stopSample() { if (sampleAudio) { sampleAudio.pause(); sampleAudio = nu
 function piperStatus(v) {
   const d = Piper.dl[v.key];
   if (d) return 'Scarico… ' + (d.total ? Math.round(d.loaded / d.total * 100) + '% di ' + Math.round(d.total / 1048576) + ' MB' : Math.round(d.loaded / 1048576) + ' MB');
-  return (Piper.installed(v.key) ? '✓ scaricata · ' : '') + Piper.details(v);
+  return (Piper.installed(v.key) ? 'scaricata · ' : '') + Piper.details(v);
 }
 /* the Piper voices of the Android app: listen to a sample, download, delete */
 function piperSection(body, draw, getAll, setAll) {
   body.append(el('h4', { text: 'Voci da scaricare (più naturali, anche offline)' }),
-    el('p', { class: 'note', text: 'Sono le stesse voci Piper dell\'app Android. Ascolta l\'esempio, scarica quella che ti piace e Parola la usa subito. La prima volta scarica anche il motore della voce (circa 30 MB, una volta sola). Le voci restano nel browser.' }));
+    el('p', { class: 'note', text: 'Ascolta l\'esempio, scarica quella che ti piace e Parola la usa subito. La prima volta servono circa 30 MB in più.' }));
   for (const [lang, title] of [['it', 'Italiano'], ['en', 'Inglese']]) {
     const all = Piper.CAT.filter(v => v.lang === lang);
     const list = getAll() || lang === 'it' ? all : all.filter(v => v.rec || Piper.installed(v.key) || Piper.dl[v.key]);
@@ -1303,10 +1381,6 @@ function voicesSheet() {
   const draw = () => {
     body.innerHTML = '';
     const diagBox = el('pre', { class: 'note', style: 'white-space:pre-wrap;margin:6px 0' });
-    body.append(el('p', { class: 'note', text: 'Se il dispositivo è in modalità Silenzioso la voce non si sente. Se una voce non parte, Parola la nasconde e usa quella di sistema.' }),
-      el('div', { class: 'seg' }, el('button', { text: 'Prova la voce di sistema', onclick: () => Tts.test(null, 'Ciao! Questa è la voce del tuo dispositivo.', 1, true) }),
-        el('button', { text: 'Diagnostica', onclick: () => { diagBox.textContent = Tts.diag(); } }),
-        el('button', { text: 'Rimostra le voci nascoste', onclick: () => { LS.del('vbad'); draw(); } })), diagBox);
     if (Piper.ok) piperSection(body, draw, () => showAll, v => { showAll = v; draw(); });
     for (const [lang, title, sample] of [['it', 'Italiano', 'Ciao! Questa è la voce che leggerà i tuoi libri.'], ['en', 'Inglese', 'Hello! This is the voice that will read your books.']]) {
       body.append(el('h4', { text: title }));
@@ -1320,20 +1394,24 @@ function voicesSheet() {
           el('button', { class: using ? 'on' : '', text: using ? 'In uso' : 'Usa questa', onclick: () => { P['voice_' + lang] = v.voiceURI; save(); draw(); } })));
       }
     }
-    body.append(el('h4', { text: 'Voci diverse per narratore e dialoghi (beta)' }));
-    body.append(check('Usa voci diverse per narratore, dialoghi, uomini e donne (beta)', P.mvOn, v => { P.mvOn = v; save(); draw(); }));
+    body.append(el('h4', { text: 'Più voci (beta)' }));
+    body.append(check('Un\'altra voce per i dialoghi', P.mvOn, v => { P.mvOn = v; save(); draw(); }));
     if (P.mvOn) {
-      body.append(el('p', { class: 'note', text: 'Il testo tra virgolette o dopo il trattino è letto come dialogo. Chi parla si capisce da frasi come «disse Maria» o «rispose lui»: a volte sbaglia. Se c\'è una sola voce, cambia il tono.' }));
+      body.append(el('p', { class: 'note', text: 'Da uomo o da donna secondo chi parla: a volte sbaglia. Se c\'è una sola voce, cambia il tono.' }));
       for (const [lang, title] of [['it', 'Italiano'], ['en', 'Inglese']]) {
         if (!Tts.voicesFor(lang).length) continue;
         body.append(el('b', { text: title }));
         body.append(voiceSelect(lang, 'mv_' + lang + '_narr', 'Narratore'), voiceSelect(lang, 'mv_' + lang + '_m', 'Dialoghi di un uomo'), voiceSelect(lang, 'mv_' + lang + '_f', 'Dialoghi di una donna'), voiceSelect(lang, 'mv_' + lang + '_x', 'Dialoghi quando non si sa chi parla'));
       }
-      body.append(check('Una voce diversa per ogni personaggio (beta)', P.mvChars, v => { P.mvChars = v; save(); draw(); }));
+      body.append(check('Una voce diversa per personaggio', P.mvChars, v => { P.mvChars = v; save(); draw(); }));
       if (P.mvChars && R.book) body.append(el('button', { text: 'Personaggi di questo libro…', onclick: charactersSheet }));
     }
-    body.append(el('p', { class: 'note', html: 'Su Windows puoi aggiungere voci del sistema da <b>Impostazioni › Ora e lingua › Voce › Aggiungi voci</b>. In Microsoft Edge trovi anche le voci «Natural» (online), molto più naturali: compaiono qui sopra con la scritta «online».' }));
-    body.append(el('p', { class: 'note', html: 'Su iPad puoi scaricare voci migliori (quelle «Migliorata» o «Premium»): <b>Impostazioni › Accessibilità › Contenuto letto › Voci</b>. Dopo averle scaricate chiudi e riapri Parola.' }));
+    body.append(el('h4', { text: 'Se la voce non si sente' }), el('p', { class: 'note', text: 'Controlla che il dispositivo non sia in Silenzioso. Una voce che non parte viene nascosta e Parola usa quella di sistema.' }),
+      el('div', { class: 'seg' }, el('button', { text: 'Prova la voce di sistema', onclick: () => Tts.test(null, 'Ciao! Questa è la voce del tuo dispositivo.', 1, true) }),
+        el('button', { text: 'Rimostra le voci nascoste', onclick: () => { LS.del('vbad'); draw(); } }),
+        el('button', { text: 'Diagnostica', onclick: () => { diagBox.textContent = Tts.diag(); } })), diagBox);
+    if (/Windows/.test(navigator.userAgent)) body.append(el('p', { class: 'note', html: 'Altre voci di Windows: <b>Impostazioni › Ora e lingua › Voce › Aggiungi voci</b>. In Microsoft Edge trovi anche le voci «Natural».' }));
+    if (/iPad|iPhone/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && 'ontouchend' in document)) body.append(el('p', { class: 'note', html: 'Altre voci: <b>Impostazioni › Accessibilità › Contenuto letto › Voci</b>. Dopo averle scaricate chiudi e riapri Parola.' }));
   };
   draw();
   if (window.speechSynthesis) speechSynthesis.onvoiceschanged = draw;
@@ -1343,7 +1421,7 @@ function voicesSheet() {
     if (k && k === busyKeys) { for (const key of Object.keys(Piper.dl)) { const n = document.getElementById('pv-' + key); if (n) n.textContent = piperStatus(Piper.byKey(key)); } return; }
     busyKeys = k; draw();
   };
-  sheet('Voci', body, [{ t: 'Fatto' }], { onClose: () => { Piper.onChange = null; Piper.stopTest(); stopSample(); } });
+  sheet('Voci', body, null, { clear: true, onClose: () => { Piper.onChange = null; Piper.stopTest(); stopSample(); } });
 }
 
 
@@ -1381,13 +1459,12 @@ function startEdit() {
   if (!P.lay) { P.lay = captureLayout(); save(); }
   applyLayout();
   $('editBar').hidden = false;
-  $('rLayout').classList.add('on');
   drawFrames();
 }
 function endEdit() {
   L.editing = false;
   $('reader').classList.remove('editing');
-  $('frames').innerHTML = ''; $('editBar').hidden = true; $('rLayout').classList.remove('on');
+  $('frames').innerHTML = ''; $('editBar').hidden = true;
   clearGuides(); save(); updateModeUI(); showWord();
 }
 function drawFrames() {
@@ -1500,7 +1577,6 @@ function editKey(e) {
   setBox(k, b); save();
   return true;
 }
-$('rLayout').onclick = toggleEdit;
 $('eDone').onclick = endEdit;
 $('eBigger').onclick = () => resizeSel(L.sel, 1);
 $('eSmaller').onclick = () => resizeSel(L.sel, -1);
@@ -1772,7 +1848,7 @@ function accountSheet() {
   };
   unwatch = Sync.watch(draw);
   draw();
-  sheet('Account e sincronizzazione', body, [{ t: 'Chiudi' }], { onClose: () => unwatch && unwatch() });
+  sheet('Account e sincronizzazione', body, null, { onClose: () => unwatch && unwatch() });
 }
 
 /* ---------- immersion: only the word, nothing else ---------- */
@@ -1802,24 +1878,120 @@ function setImmersive(on) {
   document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && R.immersive && matchMedia('(hover: hover) and (pointer: fine)').matches) setImmersive(false); });
 }
 
+/* ---------- simple reading: whole pages; the controls come with a tap ---------- */
+const Simple = (() => {
+  const box = $('simple');
+  let open = false, seeking = false, redo = 0;
+  const pages = Pages.create({
+    host: $('sPages'), probe: $('sProbe'),
+    style: () => ({ size: P.sSize, lh: P.sLh, margin: P.sMar, justify: P.sJust, font: FACES[P.sFont][1], ui: FACES[0][1], ink: P.textCol ? C.word : blend(C.bg, C.ink, 0.85), head: P.textCol ? C.word : C.ink, dim: blend(C.bg, C.ink, 0.75) }),
+    blob: path => dbGet('blobs', R.meta.id + '|' + path),
+    url: path => imgURL(path),
+    onTurn(first, words, ms) {
+      // count pages read by eye, not the ones only leafed through
+      if (!R.playing && ms > words * 40 && ms < 300000) addStats(words, ms);
+      goTo(first, { noBack: true });
+    },
+    onTap: () => controls(!open),
+    onHold: w => wordMenu(w),
+    onImage: async path => { const u = await imgURL(path); if (u) { $('mImg').src = u; openFull(); } },
+    onChange: () => labels()
+  });
+  function labels() {
+    if (seeking || !pages.ready) return;
+    const n = pages.count, sk = $('sSeek'), d = $('sDot');
+    sk.max = Math.max(1, n - 1); sk.value = pages.page;
+    $('sNum').textContent = (pages.page + 1) + '/' + n;
+    const back = R.back == null || !R.book || R.back >= R.book.words.length ? -1 : pages.pageOf(R.back);
+    d.hidden = back < 0 || back === pages.page;
+    if (!d.hidden) d.style.left = `calc(11px + (100% - 22px) * ${(back / Math.max(1, n - 1)).toFixed(4)})`;
+  }
+  function controls(on) { open = on; box.classList.toggle('open', on); pages.setControls(on); labels(); }
+  function update() {
+    const on = !!R.book && simpleOn();
+    box.hidden = !on;
+    $('reader').classList.toggle('view-simple', on);
+    if (!on) { pages.setActive(false); return; }
+    $('sPlay').replaceChildren(...lead(R.playing ? 'pause' : 'play', P.wpm + '/min'));
+    $('sPlay').setAttribute('aria-label', R.playing ? 'Ferma' : 'Avvia la lettura automatica');
+    pages.setActive(true);
+    pages.setBook(R.book, R.pos);
+    labels();
+  }
+  const sk = $('sSeek');
+  sk.addEventListener('input', () => { if (!seeking) { seeking = true; pause(); } pages.peek(+sk.value); $('sNum').textContent = (+sk.value + 1) + '/' + pages.count; });
+  sk.addEventListener('change', () => { seeking = false; goTo(pages.firstWord(+sk.value)); labels(); });
+  $('sDot').onclick = () => { $('dot').click(); labels(); };
+  $('sPlay').onclick = () => { togglePlay(); if (R.playing) controls(false); };
+  $('sTts').onclick = () => $('rTts').click();
+  $('sSlow').onclick = () => setWpm(P.wpm - 10);
+  $('sFast').onclick = () => setWpm(P.wpm + 10);
+  $('sBack').onclick = () => closeBook();
+  $('sToc').onclick = () => tocSheet();
+  $('sSearch').onclick = () => searchSheet();
+  $('sMode').onclick = () => viewSheet();
+  $('sAa').onclick = () => aaSheet();
+  $('sMore').onclick = () => moreSheet();
+  return {
+    update, controls, pages,
+    word() { pages.setPos(R.pos, R.playing); labels(); },
+    close() { controls(false); pages.setActive(false); pages.setBook(null); box.hidden = true; },
+    restyle() { clearTimeout(redo); redo = setTimeout(() => { if (R.book && simpleOn()) pages.rebuild(); }, 90); },
+    turn: d => pages.turn(d)
+  };
+})();
+/* what is not needed at every moment: one menu for every way of reading */
+function moreSheet() {
+  const go = fn => () => { m.close(); fn(); }, sm = simpleOn();
+  const m = sheet('Altro', el('div', { class: 'list' }, [
+    item('mark', 'Segnalibri', go(marksSheet)),
+    sm ? null : item('search', 'Cerca nel libro', go(searchSheet)),
+    item('light', 'Luminosità', go(lightSheet), P.dim ? dimLabel(P.dim) : ''),
+    item('palette', 'Colori', go(colorsSheet)),
+    Music.ok ? item('music', 'Musica di sottofondo', go(musicSheet), Music.S.on ? 'accesa' : '') : null,
+    sm ? null : item('move', 'Disponi parola e testo', go(toggleEdit)),
+    matchMedia('(hover: hover) and (pointer: fine)').matches ? item('help', 'Tasti rapidi', go(keysSheet)) : null,
+    item('gear', 'Impostazioni', go(settingsSheet))]));
+}
+function libraryMore() {
+  const go = fn => () => { m.close(); fn(); };
+  const m = sheet('Altro', el('div', { class: 'list' }, [
+    item('light', 'Luminosità', go(lightSheet), P.dim ? dimLabel(P.dim) : ''),
+    item('palette', 'Colori', go(colorsSheet)),
+    item('mic', 'Voci', go(voicesSheet)),
+    item('mail', 'Idee e problemi', go(feedbackSheet)),
+    installEvt ? item('plus', 'Installa sul computer', go(install)) : null]));
+}
+function simpleAa() {
+  const set = (k, v) => { P[k] = v; save(); Simple.restyle(); };
+  sheet('Testo e carattere', el('div', null,
+    slider('Dimensione', 12, 60, 1, P.sSize, v => v + ' px', v => set('sSize', v)),
+    slider('Interlinea', 1, 2, 0.05, P.sLh, v => v.toFixed(2).replace('.', ','), v => set('sLh', v)),
+    slider('Margini', 8, 120, 4, P.sMar, v => v + ' px', v => set('sMar', v)),
+    seg('Allineamento', ['A sinistra', 'Giustificato'], P.sJust ? 1 : 0, i => set('sJust', i === 1)),
+    seg('Carattere', FACES.map(f => f[0]), P.sFont, i => set('sFont', i))), null, { clear: true });
+}
+
 /* wiring */
 $('bSync').onclick = accountSheet;
 $('bImport').onclick = () => $('file').click();
 $('file').onchange = e => { importFiles(e.target.files); e.target.value = ''; };
-$('bColors').onclick = colorsSheet;
-$('bFeedback').onclick = feedbackSheet;
+$('bMore').onclick = libraryMore;
 $('q').oninput = renderLibrary;
 $('sort').value = LS.get('sort', 'recent');
 $('sort').onchange = () => { LS.set('sort', $('sort').value); renderLibrary(); };
 $('rBack').onclick = closeBook;
 $('rToc').onclick = tocSheet;
-$('rSearch').onclick = searchSheet;
-$('rMarks').onclick = marksSheet;
-function setView(v) { P.view = v; P.textMode = v === 'both' || v === 'text'; save(); R.ctxA = -1; updateModeUI(); showWord(); }
+function setView(v) {
+  if (L.editing) toggleEdit();
+  if (v === 'simple') { hideImage(); if (viewMode() !== 'simple') Simple.controls(false); }
+  P.view = v; P.textMode = v === 'both' || v === 'text'; save(); R.ctxA = -1; updateModeUI(); applyLayout(); showWord();
+  if (v === 'simple') hintOnce('Scorri per girare pagina · tocca al centro per i comandi');
+}
 function viewSheet() {
   const cur = viewMode();
-  const m = sheet('Cosa mostrare', el('div', { class: 'list' }, VIEWS.map(([k, t]) => el('button', { class: k === cur ? 'cur' : '', text: t, onclick: () => { m.close(); setView(k); } })),
-    el('button', { text: 'Immersione: solo la parola, nient\'altro', onclick: () => { m.close(); setImmersive(true); } })));
+  const m = sheet('Modalità', el('div', { class: 'list' }, VIEWS.map(([k, t, ic]) => item(ic, t, () => { m.close(); setView(k); }, '', k === cur ? 'cur' : '')),
+    item('moon', 'Immersione', () => { m.close(); setImmersive(true); })));
 }
 $('rText').onclick = viewSheet;
 $('rAa').onclick = aaSheet;
@@ -1827,20 +1999,10 @@ $('rTts').onclick = () => {
   const was = R.playing; if (was) stopEngine();
   P.tts = !P.tts; save(); updateModeUI();
   toast(P.tts ? 'Lettura ad alta voce attiva' : 'Voce spenta');
-  if (was) startEngine();
+  if (was) { startEngine(); Music.reading(true, P.tts); }
 };
-$('rSet').onclick = settingsSheet;
-$('rMore').onclick = () => {
-  pause();
-  const go = id => () => { m.close(); $(id).click(); };
-  const m = sheet('Altro', el('div', { class: 'list' },
-    el('button', { text: 'Cerca nel libro', onclick: go('rSearch') }),
-    el('button', { text: 'Segnalibri', onclick: go('rMarks') }),
-    el('button', { text: 'Cosa mostrare: ' + VIEWS.find(v => v[0] === viewMode())[1].toLowerCase(), onclick: go('rText') }),
-    el('button', { text: viewMode() === 'text' ? 'Mostra di nuovo la parola' : 'Nascondi la parola, lascia il testo', onclick: () => { m.close(); setView(viewMode() === 'text' ? 'both' : 'text'); } }),
-    el('button', { text: 'Disponi parola e testo', onclick: go('rLayout') }),
-    el('button', { text: 'Immersione: solo la parola, nient\'altro', onclick: () => { m.close(); setImmersive(true); } })));
-};
+Music.onError = m => toast(m, 4000);
+$('rMore').onclick = () => { pause(); moreSheet(); };
 $('bPlay').onclick = togglePlay;
 $('bSent').onclick = sentenceStart;
 for (const b of document.querySelectorAll('[data-j]')) b.onclick = () => jump(+b.dataset.j);
@@ -1878,23 +2040,23 @@ document.addEventListener('keydown', e => {
     ArrowUp: () => setWpm(P.wpm + (e.shiftKey ? 50 : 10)), ArrowDown: () => setWpm(P.wpm - (e.shiftKey ? 50 : 10)),
     PageUp: () => jump(-100), PageDown: () => jump(100), Home: sentenceStart, Backspace: sentenceStart,
     c: tocSheet, f: searchSheet, '/': searchSheet, b: marksSheet, m: () => { pause(); addBookmark(); }, t: () => { const i = VIEWS.findIndex(v => v[0] === viewMode()); setView(VIEWS[(i + 1) % VIEWS.length][0]); toast(VIEWS[(i + 1) % VIEWS.length][1]); }, v: () => $('rTts').click(),
-    a: aaSheet, s: settingsSheet, '?': keysSheet, Escape: closeBook, '+': () => resizeSel('w', 1), '=': () => resizeSel('w', 1), '-': () => resizeSel('w', -1), d: toggleEdit, i: () => setImmersive(true)
+    a: aaSheet, s: settingsSheet, l: lightSheet, u: musicSheet, '?': keysSheet, Escape: closeBook, '+': () => resizeSel('w', 1), '=': () => resizeSel('w', 1), '-': () => resizeSel('w', -1), d: toggleEdit, i: () => setImmersive(true)
   };
+  if (simpleOn()) Object.assign(acts, { ArrowLeft: () => Simple.turn(-1), ArrowRight: () => Simple.turn(1), PageUp: () => Simple.turn(-1), PageDown: () => Simple.turn(1),
+    '+': () => { P.sSize = Math.min(60, P.sSize + 1); save(); Simple.restyle(); }, '-': () => { P.sSize = Math.max(12, P.sSize - 1); save(); Simple.restyle(); }, d: () => { } }), acts['='] = acts['+'];
   if (acts[k]) { e.preventDefault(); acts[k](); }
 });
-const KEYS = [['Spazio', 'Avvia / pausa'], ['← →', 'Una parola indietro / avanti'], ['Maiusc + ← →', '10 parole indietro / avanti'], ['Pag ↑ / Pag ↓', '100 parole indietro / avanti'],
+const KEYS = [['Spazio', 'Avvia / pausa'], ['U', 'Musica di sottofondo'], ['← →', 'Una parola indietro / avanti'], ['Maiusc + ← →', '10 parole indietro / avanti'], ['Pag ↑ / Pag ↓', '100 parole indietro / avanti'],
   ['Home o ⌫', 'Inizio della frase'], ['↑ ↓', 'Velocità ±10 (con Maiusc ±50)'], ['+ −', 'Parola più grande / più piccola'], ['D', 'Disponi: sposta e ingrandisci parola e testo'], ['In «Disponi»: frecce', 'Sposta (Maiusc: di più) · Tab cambia parola/testo'], ['In «Disponi»: Alt + frecce', 'Allarga / stringi il riquadro'], ['In «Disponi»: + −', 'Ingrandisci / rimpicciolisci'], ['C', 'Capitoli e Vai a %'], ['F o /', 'Cerca nel libro'],
-  ['B', 'Segnalibri'], ['M', 'Nuovo segnalibro qui'], ['T', 'Cambia cosa mostrare (parola, testo, tutti e due)'], ['I', 'Immersione: solo la parola (Esc per uscire)'], ['V', 'Voce sì / no'], ['A', 'Testo e carattere'], ['S', 'Impostazioni'], ['Esc', 'Torna alla libreria'], ['?', 'Questa lista']];
+  ['B', 'Segnalibri'], ['M', 'Nuovo segnalibro qui'], ['T', 'Cambia modalità (parola, testo, tutti e due, lettura semplice)'], ['In «Lettura semplice»: ← →', 'Pagina indietro / avanti'], ['I', 'Immersione: solo la parola (Esc per uscire)'], ['V', 'Voce sì / no'], ['A', 'Testo e carattere'], ['L', 'Luminosità'], ['S', 'Impostazioni'], ['Esc', 'Torna alla libreria'], ['?', 'Questa lista']];
 function keysSheet() {
-  sheet('Tasti rapidi', el('div', { class: 'list' }, KEYS.map(([k, d]) => el('div', { class: 'row' }, el('kbd', { text: k }), el('span', { text: d })))),
-    [{ t: 'Chiudi' }]);
+  sheet('Tasti rapidi', el('div', { class: 'list' }, KEYS.map(([k, d]) => el('div', { class: 'row' }, el('kbd', { text: k }), el('span', { text: d })))));
 }
-$('rKeys').onclick = keysSheet;
 /* install as an app on computer (Chrome / Edge) */
 let installEvt = null;
-window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; $('bInstall').hidden = false; });
-window.addEventListener('appinstalled', () => { $('bInstall').hidden = true; installEvt = null; toast('Parola è installata'); });
-$('bInstall').onclick = async () => { if (!installEvt) return; installEvt.prompt(); try { await installEvt.userChoice; } catch (e) { } installEvt = null; $('bInstall').hidden = true; };
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; });
+window.addEventListener('appinstalled', () => { installEvt = null; toast('Parola è installata'); });
+const install = async () => { if (!installEvt) return; installEvt.prompt(); try { await installEvt.userChoice; } catch (e) { } installEvt = null; };
 /* drop an EPUB anywhere, also while reading */
 {
   let dz = 0;
@@ -1912,8 +2074,9 @@ $('bInstall').onclick = async () => { if (!installEvt) return; installEvt.prompt
 document.addEventListener('visibilitychange', () => { if (document.hidden) { pause(); savePos(true); } });
 window.addEventListener('pagehide', () => savePos(true));
 let rsT = 0;
-window.addEventListener('resize', () => { clearTimeout(rsT); rsT = setTimeout(() => { if (R.book) { drawWord(); if (ctxVisible()) renderCtx(true); } }, 80); });
+window.addEventListener('resize', () => { clearTimeout(rsT); rsT = setTimeout(() => { if (R.book) { drawWord(); if (ctxVisible()) renderCtx(true); Simple.restyle(); } }, 80); });
 
+for (const b of document.querySelectorAll('[data-ic]')) b.insertAdjacentHTML('afterbegin', icon(b.dataset.ic));
 applyTheme();
 applyLayout();
 updateModeUI();
@@ -1936,5 +2099,5 @@ try {
     }).catch(() => { });
   }
 } catch (e) { }
-window.Parola = { dialogueFor, voiceForSpeaker, R, P, openBook, closeBook, importFiles, deleteBook, books: () => BOOKS, play, pause, jump, goTo, Sync, LS, renderLibrary };
+window.Parola = { Simple, setView, dialogueFor, voiceForSpeaker, R, P, openBook, closeBook, importFiles, deleteBook, books: () => BOOKS, play, pause, jump, goTo, Sync, LS, renderLibrary };
 }

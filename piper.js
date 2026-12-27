@@ -13,7 +13,7 @@ const Piper = (() => {
   }).sort((a, b) => (b.rec - a.rec) || a.name.localeCompare(b.name));
   const byKey = k => CAT.find(v => v.key === k);
   const QN = { high: 'qualità alta', medium: 'qualità media', low: 'qualità base', x_low: 'qualità minima' };
-  const details = v => (v.rec ? '★ consigliata · ' : '') + (v.locale === 'it_IT' ? 'Italiano' : v.locale === 'en_GB' ? 'Inglese britannico' : 'Inglese americano') + ' · ' + QN[v.quality] + ' · circa ' + v.mb + ' MB';
+  const details = v => (v.rec ? 'consigliata · ' : '') + (v.locale === 'it_IT' ? 'Italiano' : v.locale === 'en_GB' ? 'Inglese britannico' : 'Inglese americano') + ' · ' + QN[v.quality] + ' · circa ' + v.mb + ' MB';
   const ok = typeof Worker !== 'undefined' && typeof caches !== 'undefined' && typeof WebAssembly !== 'undefined' && !!(window.AudioContext || window.webkitAudioContext);
 
   let inst = new Set(JSON.parse(localStorage.getItem('parola.piperInst') || '[]'));
